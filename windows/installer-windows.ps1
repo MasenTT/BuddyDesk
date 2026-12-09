@@ -31,9 +31,13 @@ try {
  if ($LASTEXITCODE -ne 0) { throw "Inno compiler exit $LASTEXITCODE" }
  $setup = Join-Path $dist 'BuddyDesk-Windows-0.6.22-x64-Setup.exe'
  if (!(Test-Path -LiteralPath $setup)) { throw 'Setup EXE missing' }
- $fileVersion = (Get-Item -LiteralPath $setup).VersionInfo.FileVersion
- if ($fileVersion -notmatch '^0[.]6[.]22([.]0)?$') { throw "Installer file version mismatch: $fileVersion" }
- Write-Host "Setup.exe FileVersion=$fileVersion"
+ $metadata = (Get-Item -LiteralPath $setup).VersionInfo
+ $fileVersion = '{0}.{1}.{2}.{3}' -f $metadata.FileMajorPart,$metadata.FileMinorPart,$metadata.FileBuildPart,$metadata.FilePrivatePart
+ $productVersion = ([string]$metadata.ProductVersion).Trim()
+ if ($fileVersion -ne '0.6.22.0' -or $productVersion -notmatch '^0[.]6[.]22([.]0)?$') {
+  throw "Installer version mismatch: file=$fileVersion product=$productVersion"
+ }
+ Write-Host "Setup.exe FileVersion=$fileVersion; ProductVersion=$productVersion"
 
  if ($Verify) {
   if ($env:GITHUB_ACTIONS -ne 'true') { throw '-Verify is restricted to an isolated GitHub Actions runner' }
