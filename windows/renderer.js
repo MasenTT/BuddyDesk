@@ -20,6 +20,7 @@ const tray=()=>buddy.trayState({theme:prefs.theme,showScheduled:prefs.show}).cat
 function setTheme(){if(prefs.theme==='system')delete document.documentElement.dataset.theme;else document.documentElement.dataset.theme=prefs.theme;}
 const bucket=(time)=>timeBuckets.find(x=>Math.max(0,(Date.now()-time)/3600000)<x)??Infinity;
 const fmtTime=(stamp)=>{const d=new Date(stamp), now=new Date();const hh=String(d.getHours()).padStart(2,'0'), mm=String(d.getMinutes()).padStart(2,'0');return (d.toDateString()===now.toDateString()?'':String(d.getMonth()+1).padStart(2,'0')+'/'+String(d.getDate()).padStart(2,'0')+' ')+hh+':'+mm;};
+const creditFormatter=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:4});
 function showNotice(msg){clearTimeout(noticeTimer);$('notice').textContent=msg;$('notice').hidden=false;noticeTimer=setTimeout(()=>{$('notice').hidden=true;},4500);}
 async function openCard(row,id){
   if(id!==source)return;
@@ -52,7 +53,14 @@ function card(row,id=source){
   const detail=(row.group?'分组：'+row.group+'\n':'')+'工作目录：'+row.folder;
   loc.title=detail;loc.setAttribute('aria-label',detail);loc.onclick=()=>openCard(row,id);
   const time=text('time',fmtTime(row.time),'time');time.dateTime=new Date(row.time).toISOString();time.title=new Date(row.time).toLocaleString('zh-CN');time.onclick=()=>openCard(row,id);
-  bottom.append(loc,time);el.append(open,top,mid,bottom);return el;
+  const known=typeof row.credits==='number'&&Number.isFinite(row.credits)&&row.credits>=0;
+  const credit=text('span',known?'积分 '+(row.credits>0&&row.credits<0.0001?'<0.0001':creditFormatter.format(row.credits)):'积分 —','session-credits');
+  credit.title=known?'本机记录的会话累计消耗':'这条会话暂无积分记录';
+  credit.onclick=()=>openCard(row,id);
+  const meta=text('span','','session-meta'), divider=text('span','·');
+  divider.setAttribute('aria-hidden','true');
+  meta.append(credit,divider,time);
+  bottom.append(loc,meta);el.append(open,top,mid,bottom);return el;
 }
 function closeSchedule(){if($('schedule-pop').open)$('schedule-pop').close();}
 function schedules(items,anchor){

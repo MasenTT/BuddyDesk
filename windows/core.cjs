@@ -56,6 +56,23 @@ function tableColumns(db, table) {
   if (!db.prepare('SELECT 1 FROM sqlite_schema WHERE name=? AND type=?').get(table,'table')) return new Set();
   return new Set(db.prepare('PRAGMA table_info('+table+')').all().map(r=>r.name));
 }
+function billedCredits(raw) {
+  if(typeof raw!=='string'||!raw.length||raw.length>2*1024*1024)return null;
+  let entries;
+  try {
+    const parsed=JSON.parse(raw);
+    if(!parsed||Array.isArray(parsed)||typeof parsed!=='object')return null;
+    entries=Object.entries(parsed);
+  } catch {return null;}
+  // Reject duplicate or aliased charge IDs rather than silently collapsing them.
+  if(!entries.length || (raw.match(/:/g)||[]).length!==entries.length)return null;
+  let total=0;
+  for(const [id,value] of entries){
+    if(!/^[0-9a-f]{32}$/.test(id)||typeof value!=='number'||!Number.isFinite(value)||value<0)return null;
+    total+=value;
+  }
+  return Number.isFinite(total)?total:null;
+}
 function readRows(db) {
   const s=tableColumns(db,'sessions'), p=tableColumns(db,'spaces');
   if (!['id','deleted_at'].every(c=>s.has(c))) throw new Error('SCHEMA');
@@ -94,7 +111,16 @@ function readRows(db) {
       groupKnown:!!(explicit||space||(!hasExplicit&&groupKnown)),
       nativeUnread:r.unread===0||r.unread===1?r.unread:null});
   }
-  return [...dedupe.values()].filter(Boolean).sort((a,b)=>Math.max(b.activity,b.updated,b.created)-Math.max(a.activity,a.updated,a.created)||a.id.localeCompare(b.id)).slice(0,1500);
+  const rows=[...dedupe.values()].filter(Boolean).sort((a,b)=>Math.max(b.activity,b.updated,b.created)-Math.max(a.activity,a.updated,a.created)||a.id.localeCompare(b.id)).slice(0,1500);
+  const usage=tableColumns(db,'session_usage');
+  if(usage.has('session_id')&&usage.has('credit_json')&&db.prepare('PRAGMA table_info(session_usage)').all().some(r=>r.name==='session_id'&&r.pk===1)){
+    const query=db.prepare("SELECT CASE WHEN typeof(credit_json)='text' AND length(credit_json)<=2097152 THEN credit_json END AS credit_json FROM session_usage WHERE session_id COLLATE BINARY=? LIMIT 2");
+    for(const row of rows){
+      const matches=query.all(row.id);
+      row.credits=matches.length===1?billedCredits(matches[0].credit_json):null;
+    }
+  }
+  return rows;
 }
 function resolveNative(r, log, now){
   if(!log?.prompt||log.uncertain||log.terminalConflict)return ['unknown',false];
@@ -122,7 +148,7 @@ function merge(rows, logs, now, identity, logsAvailable=true){
     return [{id:r.id,title:r.custom||r.schedule?.name||r.title||log?.title||'无标题会话',
       group:r.group,groupKey:r.groupKey, groupKnown:r.groupKnown,
       folder:r.folder||log?.workspace||'工作目录未识别',
-      time,phase,historicalStatus,revision:r.activity||r.updated,
+      time,phase,historicalStatus,revision:r.activity||r.updated,credits:r.credits??null,
       nativeUnread:r.nativeUnread,readEvidence,unread:r.nativeUnread===1,schedule:!!r.schedule,scheduleId:r.schedule?.id||null}];
   }).sort((a,b)=>b.time-a.time||a.id.localeCompare(b.id));
 }
@@ -147,6 +173,6 @@ function demo(now=Date.now(),offset=0) {
   const titles=['核对发布清单','整理会上行动项','每小时归档提醒','准备界面评审','补充验收记录','汇总接口联调结果','检查采集状态','整理测试样例','每小时归档提醒','回看交接文档','规划下一轮迭代','更新说明文档'];
   return titles.map((title,i)=>({id:'sample-'+i,title,group:i%3?'示例协作组':'',groupKey:i%3?'space:sample-collaboration':null,groupKnown:true,folder:i%2?'项目资料':'演示目录',
     time:now-[8,12,32,23,42,48,65,83,37,100,190,340][i]*60000,
-    phase:[...Object.keys(phases)][(i+offset)%7],revision:now,readEvidence:i%4===1||i%4===3?'sample-revision-'+i:null,nativeUnread:i%4===1?1:0,read:i%4===3,unread:i%4===1,schedule:[2,8].includes(i),scheduleId:[2,8].includes(i)?'sample-job':null})).sort((a,b)=>b.time-a.time);
+    credits:[268,184,120,0,null,96,23.125,31,205,48,51,63][i],phase:[...Object.keys(phases)][(i+offset)%7],revision:now,readEvidence:i%4===1||i%4===3?'sample-revision-'+i:null,nativeUnread:i%4===1?1:0,read:i%4===3,unread:i%4===1,schedule:[2,8].includes(i),scheduleId:[2,8].includes(i)?'sample-job':null})).sort((a,b)=>b.time-a.time);
 }
 module.exports={phases,scan,readData,discover,inspect,demo,userHome,createScanner};

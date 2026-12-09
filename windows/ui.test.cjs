@@ -48,6 +48,8 @@ test('switches the full instance button, tracks totals, expands schedule sheet a
  const schedule=await ready(()=>doc.querySelector('.stack-button'));
  schedule.click();assert.equal(doc.querySelector('#schedule-pop').open,true);
  assert.equal(doc.querySelectorAll('#schedule-items article').length,2);
+ assert.deepEqual([...doc.querySelectorAll('#schedule-items .session-credits')].map(el=>el.textContent),['积分 120','积分 205']);
+ assert.equal(doc.querySelector('#instances .session-credits'),null);
  doc.querySelector('#schedule-close').click();assert.equal(doc.querySelector('#schedule-pop').open,false);
  state.trayAction('schedules',false);assert.equal(doc.querySelector('.stack-button'),null);
  state.trayAction('theme','dark');assert.equal(doc.documentElement.dataset.theme,'dark');
@@ -101,4 +103,12 @@ test('source settings can add, rename, and remove a custom profile without modif
  [...line.querySelectorAll('button')].find(e=>e.textContent==='解除绑定').click();
  await ready(()=>selected(doc)?.textContent.includes('实例 A'));
  assert.equal(state.sources.length,1);
+});
+
+test('formats each card credit next to its timestamp and distinguishes zero from unknown',async t=>{
+ const row=base(), source={id:'a',label:'实例 A'};
+ const {doc}=await setup(t,{sources:[source],replies:{a:[{...row,credits:0},{...row,id:'two',credits:null},{...row,id:'three',credits:1250.1256},{...row,id:'four',credits:0.000001}]}});
+ await ready(()=>doc.querySelectorAll('article').length===4);
+ assert.deepEqual([...doc.querySelectorAll('article .session-meta .session-credits')].map(el=>el.textContent).sort(),['积分 —','积分 0','积分 1,250.1256','积分 <0.0001'].sort());
+ assert.equal(doc.querySelector('#instances .session-credits'),null);
 });

@@ -29,12 +29,12 @@ try {
  if (!(Test-Path -LiteralPath (Join-Path $payload 'resources\app\ci-smoke.cjs'))) { throw 'Unexpected package structure' }
  & $compiler "/DPayload=$payload" "/O$dist" (Join-Path $PSScriptRoot 'installer.iss')
  if ($LASTEXITCODE -ne 0) { throw "Inno compiler exit $LASTEXITCODE" }
- $setup = Join-Path $dist 'BuddyDesk-Windows-0.6.22-x64-Setup.exe'
+ $setup = Join-Path $dist 'BuddyDesk-Windows-0.6.23-x64-Setup.exe'
  if (!(Test-Path -LiteralPath $setup)) { throw 'Setup EXE missing' }
  $metadata = (Get-Item -LiteralPath $setup).VersionInfo
  $fileVersion = '{0}.{1}.{2}.{3}' -f $metadata.FileMajorPart,$metadata.FileMinorPart,$metadata.FileBuildPart,$metadata.FilePrivatePart
  $productVersion = ([string]$metadata.ProductVersion).Trim()
- if ($fileVersion -ne '0.6.22.0' -or $productVersion -notmatch '^0[.]6[.]22([.]0)?$') {
+ if ($fileVersion -ne '0.6.23.0' -or $productVersion -notmatch '^0[.]6[.]23([.]0)?$') {
   throw "Installer version mismatch: file=$fileVersion product=$productVersion"
  }
  Write-Host "Setup.exe FileVersion=$fileVersion; ProductVersion=$productVersion"
@@ -52,7 +52,7 @@ try {
    $env:BUDDYDESK_SMOKE_REPORT=$smoke
    Start-Checked $app '--ci-smoke' 45000
    $result = Get-Content -LiteralPath $smoke -Raw | ConvertFrom-Json
-   if (!$result.ok -or $result.platform -ne 'win32' -or $result.arch -ne 'x64' -or $result.appVersion -ne '0.6.22' -or !$result.noWorkBuddy) {
+   if (!$result.ok -or $result.platform -ne 'win32' -or $result.arch -ne 'x64' -or $result.appVersion -ne '0.6.23' -or !$result.noWorkBuddy) {
     throw 'Installed demo smoke did not confirm Windows x64 and no WorkBuddy access'
    }
   } finally {

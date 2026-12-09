@@ -184,3 +184,30 @@ test('A different profile cannot supply terminal or revision evidence for a shar
   const [[aa],[bb]]=await Promise.all([scan(a.root),scan(b.root)]);
   assert.equal(aa.phase,'completed');assert.equal(bb.phase,'running');assert.notEqual(aa.readEvidence,bb.readEvidence);
 });
+
+test('credits require exact per-session charge objects; preserve known zero and reject token-only and malformed data',async t=>{
+  const {root,db}=await fixture(t), now=Date.now();db.exec(schema+" CREATE TABLE session_usage(session_id TEXT PRIMARY KEY, used INTEGER NOT NULL, size INTEGER NOT NULL, updated_at INTEGER NOT NULL, credit_json TEXT);");
+  const entries=[
+    ['credit-a','{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":0.125,"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb":4.5}',4.625],
+    ['credit-b','{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":0}',0],
+    ['credit-c','{}',null], ['credit-d',null,null],
+    ['credit-e','{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":true}',null],
+    ['credit-f','{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":-1}',null],
+    ['credit-g','{"not-a-charge":3}',null],
+    ['credit-h','{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":"3"}',null],
+    ['credit-i','{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":1,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":2}',null],
+    ['credit-j','{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":1e999}',null],
+    ['credit-k','[]',null], ['credit-l','{"broken"',null],
+    ['credit-m','{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":1}',null],
+    ['credit-n',undefined,null]
+  ];
+  for(const [id,raw] of entries){
+    db.prepare('INSERT INTO sessions(id,title,created_at) VALUES(?,?,?)').run(id,id,now);
+    if(raw!==undefined)db.prepare('INSERT INTO session_usage VALUES(?,?,?,?,?)').run(id==='credit-m'?id.toUpperCase():id,123456,456,now,raw);
+  }
+  const scanner=require("./core.cjs").createScanner();
+  const initial=await scanner(root);
+  for(const [id,,expected] of entries)assert.equal(initial.find(r=>r.id===id).credits,expected,id);
+  db.prepare('UPDATE session_usage SET credit_json=? WHERE session_id=?').run('{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":0.625}','credit-a');
+  assert.equal((await scanner(root)).find(r=>r.id==='credit-a').credits,0.625);
+});

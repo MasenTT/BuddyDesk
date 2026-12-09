@@ -22,15 +22,20 @@ async function finish(app,window,ci,details){
     }
     await waitFor(()=>document.querySelector('#board article'));
     requireResult(document.querySelectorAll('#instances .instance').length===2,'two demo instances');
-    requireResult(document.querySelector('.badge')?.textContent.includes('0.6.22'),'visible version matches 0.6.22');
+    requireResult(document.querySelector('.badge')?.textContent.includes('0.6.23'),'visible version matches 0.6.23');
     const first=document.querySelector('#instances .instance[aria-pressed=true]');
     requireResult(first.textContent.includes('演示 A'),'demo A loaded');
+    requireResult(!document.querySelector('#instances').textContent.includes('积分'),'instance tabs have no credit aggregate');
+    const sessionCredits=[...document.querySelectorAll('#board .session-credits')].map(x=>x.textContent);
+    requireResult(['积分 268','积分 0','积分 —'].every(x=>sessionCredits.includes(x)),'shows individual credits, explicit zero and missing');
     document.querySelectorAll('#instances .instance')[1].querySelector('.stats').click();
     await waitFor(()=>document.querySelector('#instances .instance[aria-pressed=true]')?.textContent.includes('演示 B'));
     const stack=await waitFor(()=>document.querySelector('.stack-button'));
     stack.click();
     requireResult(document.querySelector('#schedule-pop').open,'opens demo stack');
     requireResult(document.querySelectorAll('#schedule-items article').length===2,'two demo scheduled runs');
+    const runCredits=[...document.querySelectorAll('#schedule-items .session-credits')].map(x=>x.textContent).sort();
+    requireResult(runCredits.join(',')==='积分 120,积分 205','scheduled runs have independent credits');
     document.querySelector('#schedule-close').click();
     document.querySelector('#settings').click();
     const theme=document.querySelector('#theme');
@@ -38,9 +43,9 @@ async function finish(app,window,ci,details){
     requireResult(document.documentElement.dataset.theme==='dark','changes theme');
     requireResult(JSON.parse(localStorage.getItem('board-settings')).theme==='dark','stores app preference');
     requireResult((await window.buddy.sources()).length===0,'no WorkBuddy sources accessed');
-    return {instances:true,stack:true,storedTheme:true,noWorkBuddy:true};
+    return {instances:true,stack:true,storedTheme:true,sessionCredits:true,noWorkBuddy:true};
   }.toString()+')()');
-  if(process.platform!=='win32'||process.arch!=='x64'||app.getVersion()!=='0.6.22'||details.sourceCount!==0)throw new Error('Unexpected runtime architecture or sources');
+  if(process.platform!=='win32'||process.arch!=='x64'||app.getVersion()!=='0.6.23'||details.sourceCount!==0)throw new Error('Unexpected runtime architecture or sources');
   await fsp.writeFile(ci.report,JSON.stringify({ok:true,platform:process.platform,arch:process.arch,electron:process.versions.electron,appVersion:app.getVersion(),...exercises,trayCreated:details.trayCreated},null,2));
   app.exit(0);
 }

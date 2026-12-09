@@ -5,6 +5,7 @@ import Foundation
 import SwiftUI
 import SQLite3
 import CoreServices
+import CoreFoundation
 import ImageIO
 
 enum ReadMark: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -57,6 +58,77 @@ struct SavedReadProfile:Codable,Equatable,Sendable {
     }
 }
 
+
+// Credits are explicit WorkBuddy charge amounts, never inferred from token usage.
+enum NativeSessionCredits {
+    private static let maxJSONBytes=1_048_576
+    private static let locale=Locale(identifier:"en_US_POSIX")
+
+    static func record(_ data:Data)->Decimal? {
+        guard data.count<=maxJSONBytes,
+              let map=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
+              !map.isEmpty, data.reduce(0,{$0+($1==58 ? 1 : 0)})==map.count else {return nil}
+        // For the strict hex-key / numeric-value shape, each raw colon is one member.
+        // JSONSerialization collapses duplicate exact keys; the check above rejects those.
+        var sum=Decimal.zero
+        for (key,value) in map.sorted(by:{$0.key<$1.key}) {
+            guard key.utf8.count==32,
+                  key.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  let number=value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  number.doubleValue.isFinite, number.doubleValue >= 0,
+                  let amount=Decimal(string:number.stringValue,locale:locale),
+                  !amount.isNaN, amount >= 0 else {return nil}
+            var left=sum, right=amount, next=Decimal.zero
+            guard NSDecimalAdd(&next,&left,&right,.plain) == .noError else {return nil}
+            sum=next
+        }
+        return sum
+    }
+
+    static func load(_ url:URL,ids:Set<String>)->[String:Decimal] {
+        guard !ids.isEmpty else {return [:]}
+        let p=url.path, walPath=p+"-wal", journalPath=p+"-journal"
+        guard let stamp=Schedules.stamp(p) else {return [:]}
+        let wal=Schedules.stamp(walPath)
+        if wal != nil && Schedules.stamp(p+"-shm") != nil,
+           let rows=read(url.absoluteString+"?mode=ro",ids:ids),
+           let after=Schedules.stamp(p),after.dev==stamp.dev,after.ino==stamp.ino {return rows}
+        guard (wal?.bytes==0 || (wal==nil && Schedules.absent(walPath))), Schedules.absent(journalPath),
+              let rows=read(url.absoluteString+"?mode=ro&immutable=1",ids:ids),
+              Schedules.stamp(p)==stamp, Schedules.stamp(walPath)==wal,
+              (wal != nil || Schedules.absent(walPath)), Schedules.absent(journalPath) else {return [:]}
+        return rows
+    }
+
+    private static func read(_ uri:String,ids:Set<String>)->[String:Decimal]? {
+        var db:OpaquePointer?
+        defer {if let db {sqlite3_close(db)}}
+        guard sqlite3_open_v2(uri,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_URI,nil)==SQLITE_OK,
+              sqlite3_exec(db,"PRAGMA query_only=ON",nil,nil,nil)==SQLITE_OK else {return nil}
+        var q:OpaquePointer?
+        // Avoid retrieving token counts and do not parse rows belonging to other sessions.
+        let sql="SELECT session_id, credit_json FROM session_usage"
+        guard sqlite3_prepare_v2(db,sql,-1,&q,nil)==SQLITE_OK,let q else {return nil}
+        defer {sqlite3_finalize(q)}
+        var out:[String:Decimal]=[:]
+        var encountered=Set<String>()
+        while true {
+            switch sqlite3_step(q) {
+            case SQLITE_DONE: return out
+            case SQLITE_ROW:
+                guard let rawID=sqlite3_column_text(q,0) else {continue}
+                let id=String(cString:rawID)
+                guard ids.contains(id) else {continue}
+                guard encountered.insert(id).inserted else {out.removeValue(forKey:id);continue}
+                guard sqlite3_column_type(q,1)==SQLITE_TEXT,let bytes=sqlite3_column_text(q,1) else {continue}
+                let size=Int(sqlite3_column_bytes(q,1))
+                guard size>0,size<=maxJSONBytes else {continue}
+                if let amount=record(Data(bytes:bytes,count:size)) {out[id]=amount}
+            default: return nil
+            }
+        }
+    }
+}
 
 enum NativeReadRows {
     struct Row: Sendable {
@@ -852,6 +924,7 @@ struct Session: Identifiable, Sendable {
     var artID:String = GroupArtAllocator.fallback
     var historicalStatus:Bool = false
     var groupLabel:String? = nil
+    var credits:Decimal? = nil
     var locationLabel: String { groupLabel ?? workspace }
     var locationDescription: String {
         guard let groupLabel else { return "工作目录：\(workspace)" }
@@ -1048,6 +1121,7 @@ enum History {
         let durableRead=(nativeRead != nil && priorRead?.matches(afterRead)==true) ? (priorRead?.entries ?? [:]) : [:]
         var reading:[String:NativeReadObservation]=[:]
         let membership=NativeGroups.load(database)
+        let credits=NativeSessionCredits.load(database,ids:sessionIDs)
         let named=result.values.map { item -> Session in
             let info=identified[item.id]
             let custom=titles?.titles[item.id]
@@ -1066,7 +1140,7 @@ enum History {
             if let read {reading[item.id]=read}
             return Session(id:item.id,workspace:item.workspace,title:custom ?? info?.name ?? item.title,time:item.time,revision:item.revision,
                            status:historic ?? phase,hasDisplayTitle:custom != nil || info != nil || item.hasDisplayTitle,schedule:info,prompt:item.prompt,turn:item.turn,readMark:read?.mark ?? .unverified,
-                           historicalStatus:historic != nil,groupLabel:membership?.labels[item.id])
+                           historicalStatus:historic != nil,groupLabel:membership?.labels[item.id],credits:credits[item.id])
         }
         return Snapshot(sessions: named.sorted {
             $0.boardTime == $1.boardTime ? $0.id < $1.id : $0.boardTime > $1.boardTime
@@ -1910,7 +1984,7 @@ struct DirectoryPreferenceShelf:Codable {
                 let renames=profiles.map { p in "\(p.id):\(snapshots[p]?.nativeTitles?.titles.count ?? 0)" }.joined(separator:",")
                 print("NATIVE_TITLES \(renames)")
                 print("BUDDYDESK_LIVE running/completed=\(phases)")
-                print("BUDDYDESK_LIVE version=0.6.22 visible=\(w != nil) sessions=\(counts) matchedScheduled/stacks=\(grouped) routedProfiles=\(open)")
+                print("BUDDYDESK_LIVE version=\(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "unknown") visible=\(w != nil) sessions=\(counts) matchedScheduled/stacks=\(grouped) routedProfiles=\(open)")
                 fflush(stdout)
             }
         }
@@ -2810,6 +2884,22 @@ private extension LabelStyle where Self == CompactCardLocationStyle {
     static var compactCardLocation: Self { Self() }
 }
 
+struct SessionPointsLabel:View {
+    let value:Decimal?
+    static func title(_ value:Decimal?)->String {
+        guard let value else {return "积分 —"}
+        if value>0 && value<Decimal(1)/Decimal(10_000) {return "积分 <0.0001"}
+        return "积分 "+value.formatted(.number.precision(.fractionLength(0...4)).locale(Locale(identifier:"zh_CN")))
+    }
+    var body:some View {
+        Text(Self.title(value))
+            .font(.system(size:11,weight:value == nil ? .regular : .medium))
+            .monospacedDigit().fixedSize()
+            .foregroundStyle(.secondary)
+            .help(value == nil ? "这条会话暂无积分记录" : "本机记录的会话累计消耗")
+    }
+}
+
 struct SessionCard: View {
     @Environment(\.colorScheme) private var scheme
     @State private var hovering=false
@@ -2863,6 +2953,8 @@ struct SessionCard: View {
                 .help(card.locationDescription)
                 .accessibilityLabel(Text(card.locationDescription))
                 Spacer(minLength:5)
+                SessionPointsLabel(value:card.credits)
+                Text("·").accessibilityHidden(true)
                 BoardTimestampText(date:card.boardTime)
             }.font(.system(size:11)).foregroundStyle(.secondary)
         }.padding(11)
@@ -3021,6 +3113,54 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
     check(state?.rawValue == CommandLine.arguments[flag+3],"real local session matches expected phase")
 } else if CommandLine.arguments.contains("--self-test") {
     MainActor.assumeIsolated {
+        let key=String(repeating:"a",count:32), second=String(repeating:"b",count:32)
+        let total=Decimal(string:"0.3056")!
+        func parse(_ json:String)->Decimal? {NativeSessionCredits.record(Data(json.utf8))}
+        check(parse("{\"\(key)\":0.1056,\"\(second)\":0.2}")==total,
+              "session credits sum exact charge amounts without rounding each record")
+        check(parse("{\"\(key)\":0}")==0 && SessionPointsLabel.title(0)=="积分 0" &&
+              SessionPointsLabel.title(nil)=="积分 —" && SessionPointsLabel.title(total)=="积分 0.3056" &&
+              SessionPointsLabel.title(Decimal(string:"0.0000001"))=="积分 <0.0001",
+              "recorded zero, missing credits, and decimal display are distinct")
+        check(["{}", "[]", "null", "{\"\(key)\":true}", "{\"\(key)\":-1}",
+               "{\"\(key)\":\"5\"}", "{\"wrong\":4}", "{\"\(key)\":1,\"\(second)\":null}",
+               "{\"\(key)\":1,\"\(key.uppercased())\":1}", "{\"\(key)\":1,\"\(key)\":2}","{\"\(key)\":1e999}"].allSatisfy{parse($0)==nil},
+              "empty or invalid credit records cannot be mistaken for known totals")
+
+        let creditTmp=FileManager.default.temporaryDirectory.appendingPathComponent("BuddyDesk-credits-"+UUID().uuidString,isDirectory:true)
+        try! FileManager.default.createDirectory(at:creditTmp,withIntermediateDirectories:true)
+        defer {try? FileManager.default.removeItem(at:creditTmp)}
+        let creditDB=creditTmp.appendingPathComponent("workbuddy.db")
+        var writer:OpaquePointer?
+        check(sqlite3_open(creditDB.path,&writer)==SQLITE_OK,"open synthetic billing database")
+        func execute(_ statement:String) {
+            check(sqlite3_exec(writer,statement,nil,nil,nil)==SQLITE_OK,"update synthetic billing database")
+        }
+        check(NativeSessionCredits.load(creditDB,ids:["one"]).isEmpty,"older databases without billing schema remain unknown")
+        execute("""
+            CREATE TABLE session_usage(session_id TEXT PRIMARY KEY,used INTEGER NOT NULL,size INTEGER NOT NULL,updated_at INTEGER NOT NULL,credit_json TEXT);
+            INSERT INTO session_usage VALUES
+                ('one',999,1000,1,'{"\(key)":0.1056,"\(second)":0.2}'),
+                ('zero',999,1000,1,'{"\(key)":0}'),
+                ('other',999,1000,1,'{"\(key)":25}'),
+                ('malformed',999,1000,1,'{"\(key)":true}'),
+                ('missing',999,1000,1,NULL);
+            """)
+        check(NativeSessionCredits.load(creditDB,ids:["one","zero","malformed","missing"])==["one":total,"zero":Decimal.zero],
+              "only exact requested session IDs with valid native credits are loaded")
+        execute("PRAGMA journal_mode=WAL;")
+        execute("UPDATE session_usage SET credit_json='{\""+key+"\":5.25}' WHERE session_id='one';")
+        check(NativeSessionCredits.load(creditDB,ids:["one"])==["one":Decimal(string:"5.25")!],
+              "native billing changes are visible while source WAL is active")
+        execute("UPDATE session_usage SET credit_json=NULL WHERE session_id='one';")
+        check(NativeSessionCredits.load(creditDB,ids:["one"]).isEmpty,"unavailable data does not reuse an older total")
+        check(sqlite3_close(writer)==SQLITE_OK,"close synthetic billing database")
+        check(!FileManager.default.fileExists(atPath:creditDB.path+"-wal") &&
+              !FileManager.default.fileExists(atPath:creditDB.path+"-shm") &&
+              NativeSessionCredits.load(creditDB,ids:["zero"])==["zero":Decimal.zero] &&
+              !FileManager.default.fileExists(atPath:creditDB.path+"-wal") &&
+              !FileManager.default.fileExists(atPath:creditDB.path+"-shm"),
+              "immutable credit reads do not generate WAL sidecars")
         check(TaskSprite.library.count==7,"bundled office-person has 7 valid sprites")
         let all=GroupArtCatalog.entries.map(\.id)
         check(all.count==144 && Set(all).count==144 && all.allSatisfy{TaskSprite.hasAllStates($0)},
@@ -3611,6 +3751,8 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
             CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT, custom_title TEXT, deleted_at INTEGER, unread INTEGER DEFAULT 0, last_activity_at INTEGER);
             CREATE TABLE automations(id TEXT PRIMARY KEY, name TEXT, schedule_type TEXT, rrule TEXT);
             CREATE TABLE automation_runs(automation_id TEXT, metadata_json TEXT, created_at INTEGER);
+            CREATE TABLE session_usage(session_id TEXT PRIMARY KEY,used INTEGER NOT NULL,size INTEGER NOT NULL,updated_at INTEGER NOT NULL,credit_json TEXT);
+            INSERT INTO session_usage VALUES('same',999,1000,1,'{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":1.25}');
             INSERT INTO sessions VALUES('same','generated',NULL,NULL,0,\(ms));
             INSERT INTO sessions VALUES('different','other','不可串入',NULL,1,\(ms));
             INSERT INTO automations VALUES('task','定时任务定义','recurring','FREQ=HOURLY');
@@ -3632,6 +3774,15 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
         model.refresh()
         check(wait(5){model.snapshots[b]?.sessions.first?.title=="定时任务定义"},"original scheduled name is visible")
 
+        check(model.snapshots[b]?.sessions.first?.credits==Decimal(string:"1.25")!,
+              "scheduled session card receives the exact local session total")
+        check(History.snapshot(for:a,at:root).sessions.first?.credits==nil,
+              "same session ID in another source cannot borrow billed credits")
+        apply("UPDATE session_usage SET credit_json='{\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\":3.125}' WHERE session_id='same';")
+        let creditStart=ProcessInfo.processInfo.systemUptime
+        check(wait(1){model.snapshots[b]?.sessions.first?.credits==Decimal(string:"3.125")!},
+              "credit-only WAL change refreshes the correct card within one second")
+        print("CREDIT_SYNC_MS \(Int((ProcessInfo.processInfo.systemUptime-creditStart)*1000))")
         check(model.snapshots[b]?.sessions.first?.readMark == .unverified, "old/default zero is not evidence that a session was opened")
         apply("UPDATE sessions SET unread=1 WHERE id='same';")
         let tUnread=ProcessInfo.processInfo.systemUptime
@@ -3875,6 +4026,8 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
         let s = History.snapshot(for: p, at: home)
         let statuses=Dictionary(grouping:s.sessions,by:{$0.status}).map { "\($0.key.rawValue)=\($0.value.count)" }.sorted().joined(separator:",")
         let titles=s.sessions.filter{$0.hasDisplayTitle}.count
+        let creditKnown=s.sessions.filter{$0.credits != nil}.count
+        print("CREDIT_CHECK \(p.id) known=\(creditKnown) unknown=\(s.sessions.count-creditKnown)")
         print("HISTORICAL \(p.id) fallback=\(s.sessions.filter(\.historicalStatus).count)")
         let removed=s.logCache.values.compactMap{$0.session?.id}.filter{s.deletions?.ids.contains($0)==true}
         print("DELETION_CHECK \(p.id) hidden=\(Set(removed).count) activeMatches=\(s.sessions.filter{s.deletions?.ids.contains($0.id)==true}.count) verified=\(s.deletions != nil)")
