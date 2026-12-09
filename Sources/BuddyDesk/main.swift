@@ -3154,6 +3154,7 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
               "native billing changes are visible while source WAL is active")
         execute("UPDATE session_usage SET credit_json=NULL WHERE session_id='one';")
         check(NativeSessionCredits.load(creditDB,ids:["one"]).isEmpty,"unavailable data does not reuse an older total")
+        execute("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")
         check(sqlite3_close(writer)==SQLITE_OK,"close synthetic billing database")
         check(!FileManager.default.fileExists(atPath:creditDB.path+"-wal") &&
               !FileManager.default.fileExists(atPath:creditDB.path+"-shm") &&
