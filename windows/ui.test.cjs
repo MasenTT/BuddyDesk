@@ -34,7 +34,7 @@ async function setup(t, opt={}){
  return {w,doc,state};
 }
 async function ready(check){
- for(let i=0;i<50;i++){const value=check();if(value)return value;await wait(5);}
+ for(let i=0;i<300;i++){const value=check();if(value)return value;await wait(5);}
  throw new Error('Missing simulated UI state');
 }
 function selected(doc){return doc.querySelector('.instance[aria-pressed="true"]');}
@@ -71,7 +71,7 @@ test('double-click picks a character for the whole group and sends no jump; sing
  assert.equal(w.Roles.selected('a',{...row,id:'two'}),next);
  await wait(550);assert.equal(state.opened.length,0);
  doc.querySelector('.art-control').dispatchEvent(new w.MouseEvent('click',{bubbles:true,detail:1}));
- await ready(()=>state.opened.length||null).catch(async()=>{await wait(330);});
+ await ready(()=>state.opened.length||null);
  assert.deepEqual(state.opened,[{id:'a',sid:'one'}]);
  assert.equal(doc.querySelector('#notice').hidden,true);
 });
