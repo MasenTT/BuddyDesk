@@ -5,8 +5,9 @@ import Foundation
 import SwiftUI
 import SQLite3
 import CoreServices
+import ImageIO
 
-enum ReadMark: String, CaseIterable, Identifiable, Sendable {
+enum ReadMark: String, CaseIterable, Identifiable, Codable, Sendable {
     case unread, seen, unverified
     var id:String {rawValue}
     var title:String {
@@ -23,6 +24,40 @@ struct NativeReadObservation: Sendable {
     let logRevision:Int64?
     let observedAt:Date
 }
+
+struct SavedReadEvidence:Codable,Equatable,Sendable {
+    let mark:ReadMark
+    let nativeRevision:Int64
+    let logRevision:Int64?
+    init?(_ observation:NativeReadObservation) {
+        guard (observation.mark == .seen || observation.mark == .unread),
+              let revision=observation.nativeRevision,revision>0 else{return nil}
+        mark=observation.mark
+        nativeRevision=revision
+        logRevision=observation.logRevision
+    }
+    var observation:NativeReadObservation {
+        // Disk evidence only corroborates a newly verified source read, never a transient UI hold.
+        NativeReadObservation(mark:mark,nativeRevision:nativeRevision,logRevision:logRevision,observedAt:.distantPast)
+    }
+}
+struct SavedReadProfile:Codable,Equatable,Sendable {
+    static let storageKey="buddyDeskConfirmedRead.v1"
+    let device:Int32
+    let inode:UInt64
+    let entries:[String:SavedReadEvidence]
+    func matches(_ stamp:Schedules.Stamp?)->Bool {
+        guard let stamp else{return false}
+        return device==stamp.dev && inode==stamp.ino
+    }
+    init(stamp:Schedules.Stamp, observations:[String:NativeReadObservation]) {
+        device=stamp.dev
+        inode=stamp.ino
+        entries=observations.compactMapValues(SavedReadEvidence.init)
+    }
+}
+
+
 enum NativeReadRows {
     struct Row: Sendable {
         let unread:Bool
@@ -90,6 +125,42 @@ struct ReadPill:View {
 
 
 
+struct NativeDeletions: Sendable {
+    let stamp:Schedules.Stamp
+    let ids:Set<String>
+    func matches(_ other:Schedules.Stamp?) -> Bool {
+        stamp.dev==other?.dev && stamp.ino==other?.ino
+    }
+    static func load(_ url:URL)->Self? {
+        let path=url.path, walPath=path+"-wal", journalPath=path+"-journal"
+        guard let initial=Schedules.stamp(path) else{return nil}
+        let wal=Schedules.stamp(walPath)
+        if wal != nil, Schedules.stamp(path+"-shm") != nil,
+           let ids=read(url.absoluteString+"?mode=ro"),
+           let after=Schedules.stamp(path), after.dev==initial.dev, after.ino==initial.ino {
+            return Self(stamp:initial,ids:ids)
+        }
+        guard (wal?.bytes==0 || (wal==nil && Schedules.absent(walPath))), Schedules.absent(journalPath),
+              let ids=read(url.absoluteString+"?mode=ro&immutable=1"), Schedules.stamp(path)==initial,
+              Schedules.stamp(walPath)==wal, (wal != nil || Schedules.absent(walPath)), Schedules.absent(journalPath) else{return nil}
+        return Self(stamp:initial,ids:ids)
+    }
+    private static func read(_ uri:String)->Set<String>? {
+        var db:OpaquePointer?
+        var q:OpaquePointer?
+        defer {if let q {sqlite3_finalize(q)};if let db {sqlite3_close(db)}}
+        guard sqlite3_open_v2(uri,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_URI,nil)==SQLITE_OK,
+              sqlite3_prepare_v2(db,"SELECT id FROM sessions WHERE deleted_at IS NOT NULL",-1,&q,nil)==SQLITE_OK else{return nil}
+        var ids=Set<String>()
+        while true {
+            let result=sqlite3_step(q)
+            if result==SQLITE_DONE {return ids}
+            guard result==SQLITE_ROW else{return nil}
+            if let id=sqlite3_column_text(q,0) {ids.insert(String(cString:id))}
+        }
+    }
+}
+
 struct NativeTitles: Sendable {
     let device:Int32
     let inode:UInt64
@@ -148,6 +219,181 @@ struct NativeTitles: Sendable {
 
 
 
+
+enum GroupArtCatalog {
+    struct Entry:Decodable,Identifiable {
+        let id:String
+        let category:String
+        let displayName:String
+        var aliases:[String]?=nil
+        func matches(_ query:String)->Bool {
+            query.isEmpty || ([displayName,id]+(aliases ?? [])).contains{$0.localizedCaseInsensitiveContains(query)}
+        }
+    }
+    static let order=["人物","动物","水果","食物"]
+    static let entries:[Entry] = {
+        let original=Entry(id:GroupArtAllocator.fallback,category:"人物",displayName:"办公小人")
+        guard let root=Bundle.main.resourceURL?.appendingPathComponent("PixelCharacters/catalog.json"),
+              let bytes=try? Data(contentsOf:root),let list=try? JSONDecoder().decode([Entry].self,from:bytes) else{return [original]}
+        var seen=Set([original.id])
+        return [original]+list.filter { validID($0.id) && order.contains($0.category) && seen.insert($0.id).inserted }
+    }()
+    static let pools=Dictionary(grouping:entries.filter{$0.id != GroupArtAllocator.fallback && order.contains($0.category)},by:\.category)
+        .mapValues { $0.map(\.id).sorted() }
+    static let selectableIDs=Set(entries.map(\.id))
+    static func validID(_ value:String)->Bool {
+        !value.isEmpty && value.utf8.count<=64 && value.utf8.allSatisfy {
+            (97...122).contains($0) || (48...57).contains($0) || $0==45
+        }
+    }
+}
+
+// Only group IDs are read. Explicit WorkBuddy groups take precedence over active spaces.
+enum NativeGroups {
+    struct Membership:Sendable {
+        var groups:[String:String]=[:]
+        var knownIDs:Set<String>=[]
+    }
+    static func load(_ url:URL)->Membership? {
+        let path=url.path,walPath=path+"-wal",journal=path+"-journal"
+        guard let main=Schedules.stamp(path) else{return nil}
+        let wal=Schedules.stamp(walPath)
+        if wal != nil,Schedules.stamp(path+"-shm") != nil,
+           let members=read(url.absoluteString+"?mode=ro"),
+           let after=Schedules.stamp(path),after.dev==main.dev,after.ino==main.ino {
+            return members
+        }
+        guard (wal?.bytes==0 || (wal==nil && Schedules.absent(walPath))),Schedules.absent(journal),
+              let members=read(url.absoluteString+"?mode=ro&immutable=1"),
+              Schedules.stamp(path)==main,Schedules.stamp(walPath)==wal,
+              (wal != nil || Schedules.absent(walPath)),Schedules.absent(journal) else{return nil}
+        return members
+    }
+    private static func read(_ uri:String)->Membership? {
+        var db:OpaquePointer?
+        defer { if let db{sqlite3_close(db)} }
+        guard sqlite3_open_v2(uri,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_URI,nil)==SQLITE_OK,
+              sqlite3_exec(db,"PRAGMA query_only=ON",nil,nil,nil)==SQLITE_OK else{return nil}
+        let combined="""
+        SELECT s.id, s.group_id, p.id FROM sessions s
+        LEFT JOIN spaces p ON p.id=s.space_id AND p.status='active' AND p.deleted_at<=0
+        WHERE s.deleted_at IS NULL
+        """
+        let spaces="""
+        SELECT s.id, NULL, p.id FROM sessions s
+        LEFT JOIN spaces p ON p.id=s.space_id AND p.status='active' AND p.deleted_at<=0
+        WHERE s.deleted_at IS NULL
+        """
+        let groups="SELECT id, group_id, NULL FROM sessions WHERE deleted_at IS NULL"
+        var stmt:OpaquePointer?
+        for sql in [combined,spaces,groups] {
+            if sqlite3_prepare_v2(db,sql,-1,&stmt,nil)==SQLITE_OK,stmt != nil{break}
+            if let stmt{sqlite3_finalize(stmt)}
+            stmt=nil
+        }
+        guard let stmt else{return nil}
+        defer {sqlite3_finalize(stmt)}
+        func value(_ column:Int32)->String? {
+            guard let raw=sqlite3_column_text(stmt,column) else{return nil}
+            let s=String(cString:raw).trimmingCharacters(in:.whitespacesAndNewlines)
+            return s.isEmpty || s.utf8.count>220 ? nil : s
+        }
+        var out=Membership()
+        while true {
+            let step=sqlite3_step(stmt)
+            if step==SQLITE_DONE {return out}
+            guard step==SQLITE_ROW else{return nil}
+            guard let id=value(0) else{continue}
+            out.knownIDs.insert(id)
+            if let group=value(1){out.groups[id]="group:"+group}
+            else if let space=value(2){out.groups[id]="space:"+space}
+        }
+    }
+}
+
+
+struct GroupArtAllocator:Codable,Equatable {
+    struct Assignment:Codable,Equatable {
+        let group:String
+        let art:String
+    }
+    // Per-profile session ownership is kept separate; the native group identity is shared.
+    var byProfile:[String:[String:Assignment]]=[:]
+    var artworkByGroup:[String:String]=[:]
+    var personalArt:[String:[String:String]]?=nil
+    static let storageKey="buddyDeskGroupArt.v2"
+    static let fallback="office-person"
+
+    mutating func reconcile(_ feeds:[String:NativeGroups.Membership],pools:[String:[String]]) {
+        let all=Array(Set(GroupArtCatalog.order.flatMap{pools[$0] ?? []})).sorted()
+        guard !all.isEmpty,!feeds.isEmpty else{return}
+        let valid=Set(all).union([Self.fallback])
+        let incoming=Set(feeds.values.flatMap {feed in
+            feed.groups.compactMap {id,group in feed.knownIDs.contains(id) ? group : nil}
+        })
+        var use:[String:Int]=[:]
+        // A count is the number of actual groups bound to the artwork, not the number of chats.
+        for art in artworkByGroup.values where valid.contains(art) {use[art,default:0]+=1}
+        for group in incoming.sorted() where !valid.contains(artworkByGroup[group] ?? "") {
+            if let chosen=all.min(by:{(use[$0,default:0],$0)<(use[$1,default:0],$1)}) {
+                artworkByGroup[group]=chosen
+                use[chosen,default:0]+=1
+            }
+        }
+        for (profile,feed) in feeds {
+            var assigned:[String:Assignment]=[:]
+            for (id,group) in feed.groups where feed.knownIDs.contains(id) {
+                if let art=artworkByGroup[group] {assigned[id]=Assignment(group:group,art:art)}
+            }
+            if assigned.isEmpty {byProfile.removeValue(forKey:profile)}
+            else {byProfile[profile]=assigned}
+            if let overrides=personalArt?[profile] {
+                let verified=overrides.filter{feed.knownIDs.contains($0.key) && feed.groups[$0.key]==nil}
+                personalArt?[profile]=verified.isEmpty ? nil : verified
+            }
+        }
+    }
+    mutating func pick(_ id:String,group:String?,profile:String,session:String,allowed:Set<String>)->Bool {
+        guard allowed.contains(id) else{return false}
+        if let group {
+            artworkByGroup[group]=id
+            for p in Array(byProfile.keys) {
+                guard var assignments=byProfile[p] else{continue}
+                for (sid,value) in assignments where value.group==group {assignments[sid]=Assignment(group:group,art:id)}
+                byProfile[p]=assignments
+            }
+        } else {
+            var values=personalArt ?? [:]
+            values[profile,default:[:]][session]=id
+            personalArt=values
+        }
+        return true
+    }
+    func art(profile:String,session:String)->String {
+        byProfile[profile]?[session]?.art ?? personalArt?[profile]?[session] ?? Self.fallback
+    }
+}
+
+struct ArtChoice:Identifiable,Equatable {
+    var id:String {"\(profile.id):\(session)"}
+    let profile:Profile
+    let session:String
+    let group:String?
+    let current:String
+}
+
+struct InstancePhaseTotals:Equatable {
+    static let order:[RunPhase]=[.running,.completed,.waiting]
+    private var counts:[RunPhase:Int]=[:]
+    init(_ phases:[RunPhase]) {
+        for phase in phases where Self.order.contains(phase) {counts[phase,default:0]+=1}
+    }
+    subscript(phase:RunPhase)->Int {counts[phase,default:0]}
+    var hint:String { Self.order.map{"\($0.title) \(self[$0])"}.joined(separator:"，") }
+}
+
+
+
 struct TurnIdentity:Sendable,Equatable {
     let prompt:Date
     let requests:Set<String>
@@ -156,11 +402,17 @@ struct TurnIdentity:Sendable,Equatable {
 struct WorkingObservation:Sendable {
     let turn:TurnIdentity
     let confirmedAt:Date
+    var phase:RunPhase = .running
 }
 enum WorkingRows {
+    struct Row:Sendable {
+        let updated:Date
+        let phase:RunPhase
+        var lastActivity:Date? = nil
+    }
     struct Read:Sendable {
         let device:Int32, inode:UInt64
-        let rows:[String:Date]
+        let rows:[String:Row]
         func matches(_ stamp:Schedules.Stamp)->Bool {device==stamp.dev && inode==stamp.ino}
     }
     static func load(_ url:URL, ids:Set<String>)->Read? {
@@ -178,43 +430,73 @@ enum WorkingRows {
               (wal != nil || Schedules.absent(walPath)),Schedules.absent(journalPath) else {return nil}
         return Read(device:main.dev,inode:main.ino,rows:rows)
     }
-    private static func read(_ uri:String,ids:Set<String>)->[String:Date]? {
+    private static func read(_ uri:String,ids:Set<String>)->[String:Row]? {
         var db:OpaquePointer?
         defer {if let db {sqlite3_close(db)}}
         guard sqlite3_open_v2(uri,&db,SQLITE_OPEN_READONLY | SQLITE_OPEN_URI,nil)==SQLITE_OK,
               sqlite3_exec(db,"PRAGMA query_only=ON",nil,nil,nil)==SQLITE_OK else{return nil}
         var q:OpaquePointer?
-        guard sqlite3_prepare_v2(db,"SELECT id, updated_at FROM sessions WHERE status='working' AND deleted_at IS NULL",-1,&q,nil)==SQLITE_OK,let q else{return nil}
+        let withHistory=sqlite3_prepare_v2(db,"SELECT id, updated_at, status, last_activity_at FROM sessions WHERE status IN ('working','pending','completed') AND deleted_at IS NULL",-1,&q,nil)==SQLITE_OK
+        if !withHistory {
+            sqlite3_finalize(q)
+            q=nil
+            guard sqlite3_prepare_v2(db,"SELECT id, updated_at, status FROM sessions WHERE status IN ('working','pending') AND deleted_at IS NULL",-1,&q,nil)==SQLITE_OK else{return nil}
+        }
+        guard let q else{return nil}
         defer {sqlite3_finalize(q)}
-        var output:[String:Date]=[:]
+        var output:[String:Row]=[:]
         while true {
             let step=sqlite3_step(q)
             if step==SQLITE_DONE {return output}
             guard step==SQLITE_ROW else{return nil}
             if let raw=sqlite3_column_text(q,0), let date=History.date(NSNumber(value:sqlite3_column_int64(q,1))) {
                 let id=String(cString:raw)
-                if ids.contains(id) {output[id]=date}
+                if ids.contains(id), let status=sqlite3_column_text(q,2) {
+                    switch String(cString:status) {
+                    case "pending": output[id]=Row(updated:date,phase:.waiting)
+                    case "working": output[id]=Row(updated:date,phase:.running)
+                    case "completed":
+                        if withHistory,sqlite3_column_type(q,3)==SQLITE_INTEGER,
+                           let activity=History.date(NSNumber(value:sqlite3_column_int64(q,3))) {
+                            output[id]=Row(updated:date,phase:.completed,lastActivity:activity)
+                        }
+                    default: break
+                    }
+                }
             }
         }
     }
-    static func resolve(_ exact:RunPhase,turn:TurnIdentity?,activity:Date?,row:Date?,available:Bool,
+    static func historical(_ resolved:RunPhase, turn:TurnIdentity?, activity:Date?, row:Row?, now:Date)->RunPhase? {
+        // Only an explicit terminal value from WorkBuddy, with activity correlated
+        // to the latest prompt, may fill a gap left by exact logs and live states.
+        // updated_at alone can change when a session is renamed or moved.
+        guard resolved == .unknown, let turn, let activity, let row, row.phase == .completed,
+              let last=row.lastActivity, activity>turn.prompt, last>=activity,
+              row.updated>=last, row.updated<=now.addingTimeInterval(2) else {return nil}
+        return row.phase
+    }
+    static func resolve(_ exact:RunPhase,turn:TurnIdentity?,activity:Date?,row:Date?,pending:Date?=nil,available:Bool,
                         previous:WorkingObservation?,now:Date)->(RunPhase,WorkingObservation?) {
         guard exact == .unknown,let turn,turn.prompt<=now.addingTimeInterval(2) else{return (exact,nil)}
         if available {
+            // Confirmation is only valid for the actual latest request in this instance.
+            if let pending, pending>=turn.prompt, pending<=now.addingTimeInterval(2) {
+                return (.waiting,WorkingObservation(turn:turn,confirmedAt:now,phase:.waiting))
+            }
             if let row, row<=now.addingTimeInterval(2) {
                 let delta=row.timeIntervalSince(turn.prompt)
                 let currentWork=activity.map{$0>=turn.prompt && $0<=now.addingTimeInterval(2)} ?? false
                 // WorkBuddy may mark the session working before persisting the user turn.
                 // Allow the earlier timestamp only with evidence from this exact request.
                 if delta >= -2 || (delta >= -30 && currentWork) ||
-                    (previous?.turn==turn && previous.map{abs(now.timeIntervalSince($0.confirmedAt))<=4} == true && delta >= -30) {
+                    (previous?.turn==turn && previous?.phase == .running && previous.map{abs(now.timeIntervalSince($0.confirmedAt))<=4} == true && delta >= -30) {
                     return (.running,WorkingObservation(turn:turn,confirmedAt:now))
                 }
             }
             return (.unknown,nil)
         }
         if let previous,previous.turn==turn,(0...4).contains(now.timeIntervalSince(previous.confirmedAt)) {
-            return (.running,previous)
+            return (previous.phase,previous)
         }
         return (.unknown,nil)
     }
@@ -224,9 +506,13 @@ enum WorkingRows {
 final class LogWatch {
     private var stream:FSEventStreamRef?
     private let callback:(Set<String>)->Void
-    init?(root:URL,callback:@escaping(Set<String>)->Void) {
+    private let sourcePaths:[String:String]
+    init?(root:URL,locations:[Profile:URL]=[:],callback:@escaping(Set<String>)->Void) {
         self.callback=callback
-        let paths=Profile.supported.map{root.appendingPathComponent($0.directory).path}
+        sourcePaths=Dictionary(uniqueKeysWithValues:(locations.isEmpty ? Profile.supported : Array(locations.keys)).map { p in
+            (p.id,(locations[p] ?? root.appendingPathComponent(p.directory)).resolvingSymlinksInPath().standardizedFileURL.path)
+        })
+        let paths=Array(Set(sourcePaths.values))
         var context=FSEventStreamContext(version:0,info:Unmanaged.passUnretained(self).toOpaque(),
                                         retain:nil,release:nil,copyDescription:nil)
         let flags=FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes |
@@ -239,14 +525,17 @@ final class LogWatch {
             for i in 0..<min(n,paths.count) {
                 let url=URL(fileURLWithPath:paths[i])
                 let name=url.lastPathComponent
-                let pathParts=url.pathComponents
+                let path=url.standardizedFileURL.path
                 let rescan=flags[i] & UInt32(kFSEventStreamEventFlagMustScanSubDirs) != 0
-                if rescan {changed.formUnion(Profile.supported.map(\.id));continue}
-                guard name.hasPrefix("workbuddy.db") || url.pathExtension=="jsonl" ||
-                      name=="projects" || Profile.supported.contains(where:{$0.directory==name}) else {continue}
-                for profile in Profile.supported where pathParts.contains(profile.directory) {
-                    if name.hasPrefix("workbuddy.db") && (url.deletingLastPathComponent().lastPathComponent != profile.directory || name.hasSuffix("-shm")) {continue}
-                    changed.insert(profile.id)
+                if rescan {changed.formUnion(instance.sourcePaths.keys);continue}
+                for (id,root) in instance.sourcePaths where path==root || path.hasPrefix(root+"/") {
+                    let projects=root+"/projects"
+                    if path==root || path==projects ||
+                        (path.hasPrefix(projects+"/") && url.pathExtension.lowercased()=="jsonl") ||
+                        (url.deletingLastPathComponent().standardizedFileURL.path==root &&
+                            ["workbuddy.db","workbuddy.db-wal","workbuddy.db-journal"].contains(name)) {
+                        changed.insert(id)
+                    }
                 }
             }
             if !changed.isEmpty {instance.callback(changed)}
@@ -277,8 +566,8 @@ struct ScheduleInfo: Sendable, Equatable {
 }
 
 enum Schedules {
-    // Immutable read-only mode creates neither locks nor SQLite sidecars. Accept a
-    // result only if the main file and empty/absent WAL stay unchanged throughout.
+    // Use a live read-only transaction only when both WAL sidecars already
+    // exist. Otherwise verify an unchanged, quiet immutable snapshot.
     struct Stamp: Equatable, Sendable {
         let dev: Int32, ino: UInt64, bytes: Int64, sec: Int, ns: Int, changed: Int, changedNS: Int
     }
@@ -295,11 +584,20 @@ enum Schedules {
     static func load(_ url: URL, sessionIDs: Set<String>) -> [String:ScheduleInfo]? {
         let path=url.path, walPath=path+"-wal", journalPath=path+"-journal"
         let wal=stamp(walPath)
-        guard let dbStamp=stamp(path), (wal?.bytes == 0 || (wal == nil && absent(walPath))),
-              absent(journalPath) else { return nil }
+        guard let dbStamp=stamp(path) else{return nil}
+        if wal != nil, stamp(path+"-shm") != nil,
+           let live=read(url.absoluteString+"?mode=ro",sessionIDs:sessionIDs),
+           let after=stamp(path), after.dev==dbStamp.dev, after.ino==dbStamp.ino {return live}
+        guard (wal?.bytes==0 || (wal==nil && absent(walPath))), absent(journalPath),
+              let quiet=read(url.absoluteString+"?mode=ro&immutable=1",sessionIDs:sessionIDs),
+              stamp(path)==dbStamp, stamp(walPath)==wal,
+              (wal != nil || absent(walPath)), absent(journalPath) else{return nil}
+        return quiet
+    }
+    private static func read(_ uri:String,sessionIDs:Set<String>)->[String:ScheduleInfo]? {
         var db: OpaquePointer?
         defer { if let db { sqlite3_close(db) } }
-        guard sqlite3_open_v2(url.absoluteString+"?immutable=1", &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else { return nil }
+        guard sqlite3_open_v2(uri,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_URI,nil)==SQLITE_OK else{return nil}
         let sql = """
         SELECT a.id, a.name, a.schedule_type, a.rrule,
         CASE WHEN json_valid(r.metadata_json) THEN json_extract(r.metadata_json,'$.sessionId') END,
@@ -331,8 +629,6 @@ enum Schedules {
             if let old=out[sid], (old.started ?? .distantPast) > (info.started ?? .distantPast) { continue }
             out[sid]=info
         }
-        guard stamp(path)==dbStamp, stamp(walPath)==wal,
-              (wal != nil || absent(walPath)), absent(journalPath) else { return nil }
         for key in ambiguous { out.removeValue(forKey:key) }
         return out
     }
@@ -359,6 +655,14 @@ struct BurstSelection: Identifiable {
     let origin:CGRect
     let profile:Profile
     let bucket:Bucket
+    func retaining(_ sessions:[Session])->Self? {
+        let current=Dictionary(uniqueKeysWithValues:sessions.map{($0.id,$0)})
+        let runs=entry.runs.compactMap{current[$0.id]}
+        guard !runs.isEmpty else{return nil}
+        var updated=self
+        updated.entry=BoardEntry(runs:runs)
+        return updated
+    }
 }
 struct StackCard: View {
     @Environment(\.colorScheme) private var scheme
@@ -379,7 +683,7 @@ struct StackCard: View {
                 Text(entry.title).font(.system(size:13,weight:.semibold)).lineLimit(2)
                 Spacer(minLength:0)
                 HStack {
-                    Text("最近 \(entry.runs[0].boardTime.formatted(date:.omitted,time:.shortened))")
+                    BoardTimestampText(date:entry.runs[0].boardTime,prefix:"最近 ")
                     Spacer()
                     if entry.unread > 0 { Text("\(entry.unread) 未读").foregroundStyle(accent) }
                     if entry.failures > 0 { Text("\(entry.failures) 次失败").foregroundStyle(RunPhase.failed.color) }
@@ -395,6 +699,7 @@ struct BurstView: View {
     let phase:(Session)->RunPhase
     let close:()->Void
     let open:(Session)->Void
+    var chooseArt:((Session)->Void)?=nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @FocusState private var closeFocused:Bool
@@ -453,8 +758,9 @@ struct BurstView: View {
             ScrollView {
                 LazyVGrid(columns:Array(repeating:GridItem(.fixed(l.cell),spacing:gap),count:l.columns),spacing:gap) {
                     ForEach(selection.entry.runs) { run in
-                        Button {open(run)} label:{SessionCard(card:run,phase:phase(run),wide:true)}
-                            .buttonStyle(.plain).help("在 \(selection.profile.label) 的 WorkBuddy 打开")
+                        ActionSessionCard(card:run,phase:phase(run),wide:true,
+                            jumpHelp:"在 \(selection.profile.label) 的 WorkBuddy 打开",
+                            open:{open(run)},chooseArt:chooseArt.map{ action in { action(run) } })
                     }
                 }
             }.padding(.horizontal,inset).frame(height:l.bodyHeight)
@@ -502,10 +808,13 @@ private struct FlyingCard:View {
 
 
 
-struct Profile: Identifiable, Hashable, Sendable {
+struct Profile: Identifiable, Hashable, Codable, Sendable {
     let id: String
     let label: String
     let directory: String
+    var isBuiltIn:Bool {Self.supported.contains(self)}
+    static func == (lhs:Self,rhs:Self)->Bool {lhs.id==rhs.id}
+    func hash(into hasher:inout Hasher) {hasher.combine(id)}
     static let supported = [
         Profile(id: "A", label: "实例 A", directory: ".workbuddy"),
         Profile(id: "B", label: "实例 B", directory: ".workbuddy-b"),
@@ -525,10 +834,12 @@ struct Session: Identifiable, Sendable {
     var turn:TurnIdentity? = nil
     var correlatedActivity:Date? = nil
     var readMark:ReadMark = .unverified
+    var artID:String = GroupArtAllocator.fallback
+    var historicalStatus:Bool = false
     var boardTime: Date { schedule?.started ?? time }
 }
 struct Snapshot: Sendable {
-    let sessions: [Session]
+    var sessions: [Session]
     let accessible: Bool
     let truncatedFiles: Int
     let scannedFiles: Int
@@ -540,6 +851,10 @@ struct Snapshot: Sendable {
     var runningNeedsRetry=false
     var readObservations:[String:NativeReadObservation]=[:]
     var readNeedsRetry=false
+    var savedReadUpdate:SavedReadProfile?=nil
+    var groupMembership:NativeGroups.Membership?=nil
+    var deletions:NativeDeletions?=nil
+    var deletionsNeedRetry=false
 }
 struct CachedLog:Sendable {
     let stamp:Schedules.Stamp
@@ -627,8 +942,8 @@ enum History {
         guard let vals = try? url.resourceValues(forKeys: resourceKeys) else { return false }
         return vals.isDirectory == true && vals.isSymbolicLink != true
     }
-    static func snapshot(for profile: Profile, at home: URL, cachedSchedules: [String:ScheduleInfo]? = nil, cachedLogs: [URL:CachedLog] = [:], cachedTitles:NativeTitles? = nil, priorWorking:Snapshot? = nil) -> Snapshot {
-        let base = home.appendingPathComponent(profile.directory, isDirectory: true)
+    static func snapshot(for profile: Profile, at home: URL, source:URL?=nil, cachedSchedules: [String:ScheduleInfo]? = nil, cachedLogs: [URL:CachedLog] = [:], cachedTitles:NativeTitles? = nil, priorWorking:Snapshot? = nil, priorRead:SavedReadProfile? = nil) -> Snapshot {
+        let base = source ?? home.appendingPathComponent(profile.directory, isDirectory: true)
         let root = base.appendingPathComponent("projects", isDirectory: true)
         let fm = FileManager.default
         guard allowedDirectory(base), allowedDirectory(root),
@@ -687,6 +1002,13 @@ enum History {
             }
         }
         let database=base.appendingPathComponent("workbuddy.db")
+        let liveDeletions=NativeDeletions.load(database)
+        let currentDB=Schedules.stamp(database.path)
+        let lastDeletions=priorWorking?.deletions
+        let deletions=liveDeletions ?? (lastDeletions?.matches(currentDB)==true ? lastDeletions : nil)
+        // WorkBuddy can retain logs for deleted sessions. Keep the parse cache,
+        // but exclude those sessions from every presentation and count.
+        for id in deletions?.ids ?? [] {result.removeValue(forKey:id)}
         let sessionIDs=Set(result.keys)
         let titles=NativeTitles.load(database,ids:sessionIDs,cached:cachedTitles)
         let refreshed=Schedules.load(database,sessionIDs:sessionIDs)
@@ -697,24 +1019,40 @@ enum History {
         let prior=priorWorking?.workingFile
         let sameDB=stamp != nil && stamp?.dev==prior?.dev && stamp?.ino==prior?.ino
         var running:[String:WorkingObservation]=[:]
-        let nativeRead=NativeReadRows.load(database,ids:sessionIDs)
+        let beforeRead=Schedules.stamp(database.path)
+        let rawRead=NativeReadRows.load(database,ids:sessionIDs)
+        let afterRead=Schedules.stamp(database.path)
+        let readSameSource=beforeRead != nil && beforeRead?.dev==afterRead?.dev && beforeRead?.ino==afterRead?.ino
+        let nativeRead=readSameSource ? rawRead : nil
+        let durableRead=(nativeRead != nil && priorRead?.matches(afterRead)==true) ? (priorRead?.entries ?? [:]) : [:]
         var reading:[String:NativeReadObservation]=[:]
         let named=result.values.map { item -> Session in
             let info=identified[item.id]
             let custom=titles?.titles[item.id]
+            let nativePhase=working?.rows[item.id]
             let (phase,observation)=WorkingRows.resolve(item.status,turn:item.turn,activity:item.correlatedActivity,
-                row:working?.rows[item.id],available:working != nil,previous:sameDB ? priorWorking?.running[item.id] : nil,now:now)
+                row:nativePhase?.phase == .running ? nativePhase?.updated : nil,
+                pending:nativePhase?.phase == .waiting ? nativePhase?.updated : nil,
+                available:working != nil,previous:sameDB ? priorWorking?.running[item.id] : nil,now:now)
             if let observation {running[item.id]=observation}
+            let historic=stamp.flatMap { source in
+                working?.matches(source)==true ? WorkingRows.historical(phase,turn:item.turn,activity:item.correlatedActivity,row:nativePhase,now:now) : nil
+            }
+            let inMemory=sameDB && readSameSource && stamp?.dev==afterRead?.dev && stamp?.ino==afterRead?.ino ? priorWorking?.readObservations[item.id] : nil
             let read=NativeReadRows.observe(nativeRead?[item.id],available:nativeRead != nil,
-                     previous:sameDB ? priorWorking?.readObservations[item.id] : nil,logRevision:item.revision)
+                     previous:inMemory ?? durableRead[item.id]?.observation,logRevision:item.revision)
             if let read {reading[item.id]=read}
             return Session(id:item.id,workspace:item.workspace,title:custom ?? info?.name ?? item.title,time:item.time,revision:item.revision,
-                           status:phase,hasDisplayTitle:custom != nil || info != nil || item.hasDisplayTitle,schedule:info,prompt:item.prompt,turn:item.turn,readMark:read?.mark ?? .unverified)
+                           status:historic ?? phase,hasDisplayTitle:custom != nil || info != nil || item.hasDisplayTitle,schedule:info,prompt:item.prompt,turn:item.turn,readMark:read?.mark ?? .unverified,
+                           historicalStatus:historic != nil)
         }
         return Snapshot(sessions: named.sorted {
             $0.boardTime == $1.boardTime ? $0.id < $1.id : $0.boardTime > $1.boardTime
         }, accessible: true, truncatedFiles: truncated, scannedFiles: scanned, scheduleCache:identified, logCache:nextCache,nativeTitles:titles,workingFile:stamp,running:running,runningNeedsRetry:working == nil && !running.isEmpty,
-            readObservations:reading,readNeedsRetry:nativeRead == nil && !reading.isEmpty)
+            readObservations:reading,readNeedsRetry:nativeRead == nil && !reading.isEmpty,
+            savedReadUpdate:nativeRead == nil ? nil : afterRead.map{SavedReadProfile(stamp:$0,observations:reading)},
+            groupMembership:NativeGroups.load(database),deletions:deletions,
+            deletionsNeedRetry:liveDeletions==nil && currentDB != nil && !nextCache.isEmpty)
     }
 }
 
@@ -777,26 +1115,63 @@ enum RunPhase: String, CaseIterable, Identifiable {
     }
 }
 
+struct PhaseHelpAnchors:PreferenceKey {
+    static var defaultValue:[RunPhase:Anchor<CGRect>]=[:]
+    static func reduce(value:inout [RunPhase:Anchor<CGRect>],nextValue:()->[RunPhase:Anchor<CGRect>]) {
+        value.merge(nextValue()){_,new in new}
+    }
+}
+
+struct PhaseScrollExtent:PreferenceKey {
+    static var defaultValue:CGRect?=nil
+    static func reduce(value:inout CGRect?,nextValue:()->CGRect?) {value=nextValue() ?? value}
+}
+
+struct StatusScrollEdges:Equatable {
+    let leading:Bool
+    let trailing:Bool
+    init(content:CGRect?,viewport:CGFloat) {
+        leading=(content?.minX ?? 0) < -2
+        trailing=(content?.maxX ?? 0) > viewport+2
+    }
+}
+
 struct StatusLegend:View {
     let counts:[RunPhase:Int]
     let selected:RunPhase?
     let active:Bool
+    @Binding var hovered:RunPhase?
     let choose:(RunPhase?)->Void
     @Environment(\.colorScheme) private var scheme
-    @State private var showingHelp=false
     var body:some View {
-        HStack(spacing:8) {
-            ScrollView(.horizontal,showsIndicators:false) {
-                HStack(spacing:6) {
-                    overall
-                    ForEach(RunPhase.allCases) { phase in chip(phase) }
-                }.padding(.vertical,2).padding(.horizontal,2)
-            }
-            Button {showingHelp.toggle()} label:{
-                Label("状态说明",systemImage:"info.circle").fixedSize()
-            }.help("查看每种颜色代表什么")
-             .accessibilityIdentifier("phase-legend")
-             .popover(isPresented:$showingHelp,arrowEdge:.bottom) { meanings }
+        ScrollView(.horizontal,showsIndicators:false) {
+            HStack(spacing:6) {
+                overall
+                ForEach(RunPhase.allCases) { phase in chip(phase) }
+            }.padding(.vertical,2).padding(.horizontal,2)
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key:PhaseScrollExtent.self,
+                            value:geometry.frame(in:.named("visible-status-strip")))
+                    }
+                }
+        }.coordinateSpace(name:"visible-status-strip")
+        .overlayPreferenceValue(PhaseScrollExtent.self) { content in
+            GeometryReader { geometry in
+                let edges=StatusScrollEdges(content:content,viewport:geometry.size.width)
+                let surface=Theme.hex(scheme == .dark ? 0x12161C : 0xF7F8FA)
+                HStack(spacing:0) {
+                    if edges.leading {
+                        LinearGradient(colors:[surface,surface.opacity(0)],startPoint:.leading,endPoint:.trailing)
+                            .frame(width:20)
+                    }
+                    Spacer(minLength:0)
+                    if edges.trailing {
+                        LinearGradient(colors:[surface.opacity(0),surface],startPoint:.leading,endPoint:.trailing)
+                            .frame(width:20)
+                    }
+                }
+            }.allowsHitTesting(false).accessibilityHidden(true)
         }.opacity(active ? 1 : 0.82)
     }
     private var overall:some View {
@@ -830,26 +1205,15 @@ struct StatusLegend:View {
                 .overlay { Capsule().stroke(edge,
                                             style:StrokeStyle(lineWidth:s ? 1.5 : 1,dash:phase == .unknown ? [4,3] : [])) }
         }.buttonStyle(.plain).fixedSize()
-         .help(phase.meaning)
+         .onHover { inside in
+             if inside {hovered=phase}
+             else if hovered==phase {hovered=nil}
+         }
+         .anchorPreference(key:PhaseHelpAnchors.self,value:.bounds){[phase:$0]}
          .accessibilityLabel("\(phase.title)，\(count) 条")
+         .accessibilityHint(phase.meaning)
          .accessibilityIdentifier("phase-"+phase.rawValue)
          .accessibilityAddTraits(s ? .isSelected : [])
-    }
-    private var meanings:some View {
-        VStack(alignment:.leading,spacing:10) {
-            Text("状态颜色说明").font(.headline)
-            Text("点击状态筛选，再点一次恢复全部。").foregroundStyle(.secondary)
-            Divider()
-            ForEach(RunPhase.allCases) { phase in
-                HStack(alignment:.top,spacing:8) {
-                    Image(systemName:phase.icon).foregroundStyle(phase.tint(scheme)).frame(width:17)
-                    Text(phase.title).fontWeight(.semibold).foregroundStyle(phase.tint(scheme))
-                        .frame(width:63,alignment:.leading)
-                    Text(phase.meaning).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                }
-            }
-        }.font(.system(size:12)).padding(16).frame(width:395)
-         .accessibilityIdentifier("phase-meanings")
     }
 }
 
@@ -886,39 +1250,45 @@ enum SessionJump {
     static func profileHome(_ p: Profile, _ home: URL) -> URL {
         home.appendingPathComponent(p.directory,isDirectory:true)
     }
-    @MainActor static func target(_ p: Profile, _ home: URL) -> Target? {
-        let root=profileHome(p,home)
-        let lock=p.id == "C" ? root.appendingPathComponent("launcher.pid") :
+    @MainActor static func target(_ p:Profile,_ home:URL,source:URL?=nil,custom:Bool=false)->Target? {
+        let root=source ?? profileHome(p,home)
+        let choices=custom ? [false,true] : [p.id=="C"]
+        let targets=choices.compactMap { usesLauncher in
+            verified(root:root,usesLauncher:usesLauncher,expectedName:custom ? nil : (p.id=="C" ? "WorkBuddy-C.app" : "WorkBuddy.app"))
+        }
+        guard Set(targets.map(\.pid)).count==1 else{return nil}
+        return targets.first
+    }
+    @MainActor private static func verified(root:URL,usesLauncher:Bool,expectedName:String?)->Target? {
+        let lock=usesLauncher ? root.appendingPathComponent("launcher.pid") :
             root.appendingPathComponent("app/SingletonLock")
         let fm=FileManager.default
-        let raw: String?
-        if p.id == "C" {
+        let raw:String?
+        if usesLauncher {
             guard let attrs=try? fm.attributesOfItem(atPath:lock.path),attrs[.type] as? FileAttributeType == .typeRegular,
                   ((attrs[.size] as? NSNumber)?.intValue ?? 99) < 48
-            else { return nil }
+            else {return nil}
             raw=(try? String(contentsOf:lock,encoding:.utf8))?.trimmingCharacters(in:.whitespacesAndNewlines)
         } else {
-            if let link=try? fm.destinationOfSymbolicLink(atPath:lock.path) { raw=lockPID(link).map(String.init) } else { raw=nil }
+            if let link=try? fm.destinationOfSymbolicLink(atPath:lock.path) {raw=lockPID(link).map(String.init)} else {raw=nil}
         }
         guard let raw,let pid=Int32(raw),pid>1,
               let app=NSRunningApplication(processIdentifier:pid),!app.isTerminated,
-              app.bundleIdentifier==nativeBundle,
-              let name=app.bundleURL?.lastPathComponent,
-              (p.id == "C" ? name == "WorkBuddy-C.app" : name == "WorkBuddy.app"),
-              let bundle=app.bundleURL
-        else { return nil }
+              app.bundleIdentifier==nativeBundle,let bundle=app.bundleURL,
+              expectedName.map({bundle.lastPathComponent==$0}) ?? true
+        else {return nil}
         var path=[CChar](repeating:0,count:4096)
-        let got=path.withUnsafeMutableBytes { buddyPIDPath(pid,$0.baseAddress,UInt32($0.count)) }
-        let expected=bundle.appendingPathComponent("Contents/MacOS/Electron").resolvingSymlinksInPath().path
-        guard got>0, URL(fileURLWithPath:String(cString:path)).resolvingSymlinksInPath().path==expected else { return nil }
+        let got=path.withUnsafeMutableBytes {buddyPIDPath(pid,$0.baseAddress,UInt32($0.count))}
+        let expected=(Bundle(url:bundle)?.executableURL ?? bundle.appendingPathComponent("Contents/MacOS/Electron")).resolvingSymlinksInPath().path
+        guard got>0,URL(fileURLWithPath:String(cString:path)).resolvingSymlinksInPath().path==expected else{return nil}
         var kernel=kinfo_proc(); var size=MemoryLayout<kinfo_proc>.stride
         var selector:[Int32]=[CTL_KERN,KERN_PROC,KERN_PROC_PID,pid]
-        guard sysctl(&selector,4,&kernel,&size,nil,0)==0,size>0 else { return nil }
+        guard sysctl(&selector,4,&kernel,&size,nil,0)==0,size>0 else{return nil}
         var info=stat()
-        guard lstat(lock.path,&info)==0 else { return nil }
+        guard lstat(lock.path,&info)==0 else{return nil}
         let stamp=Int64(info.st_mtimespec.tv_sec)
         let born=Int64(kernel.kp_proc.p_starttime.tv_sec)
-        guard born>0,abs(stamp-born)<180 else { return nil }
+        guard born>0,abs(stamp-born)<180 else{return nil}
         return Target(app:app,pid:pid)
     }
     static func deliver(_ url: URL,to pid:pid_t) -> String? {
@@ -970,6 +1340,13 @@ struct TurnFacts {
         if reason=="end_turn" { return .completed }
         return nil
     }
+    private static func startsUserTurn(_ event:[String:Any]) -> Bool {
+        let provider=event["providerData"] as? [String:Any] ?? [:]
+        // Background notifications can have a user role without opening a user turn.
+        return provider["startsNewUserRequest"] as? Bool != false &&
+               provider["isMeta"] as? Bool != true &&
+               provider["__codebuddyInteractionType"] as? String != "notification"
+    }
     mutating func consume(_ x:[String:Any],fileID:String) {
         guard let kind=x["type"] as? String,let at=History.date(x["timestamp"]) else{return}
         if let sid=x["sessionId"] as? String,sid != fileID {return}
@@ -980,7 +1357,7 @@ struct TurnFacts {
             title=t; titleAt=at
         }
         if kind=="message",x["role"] as? String=="user",x["sessionId"] as? String==fileID,
-           (x["providerData"] as? [String:Any])?["startsNewUserRequest"] as? Bool != false,prompt.map({ at >= $0 }) ?? true {
+           Self.startsUserTurn(x),prompt.map({ at >= $0 }) ?? true {
             prompt=at;requestIDs=Self.requestIDs(x);userID=id
         }
         if (kind=="message" && x["role"] as? String=="assistant") ||
@@ -1019,19 +1396,149 @@ struct TurnFacts {
     }
 }
 
+enum WorkBuddySource {
+    static let key="workBuddySourceFolders.v1"
+    static func root(_ profile:Profile,home:URL,locations:[String:String])->URL {
+        let chosen=locations[profile.id].flatMap{$0.hasPrefix("/") ? URL(fileURLWithPath:$0,isDirectory:true) : nil}
+        return (chosen ?? home.appendingPathComponent(profile.directory,isDirectory:true)).standardizedFileURL.resolvingSymlinksInPath()
+    }
+    enum Status:Equatable {
+        case ready,missing,wrongFolder,denied,incompatible,busy
+        var title:String {
+            switch self {
+            case .ready:return "数据可读"
+            case .missing:return "未找到目录"
+            case .wrongFolder:return "不是 WorkBuddy 数据目录"
+            case .denied:return "没有读取权限"
+            case .incompatible:return "数据库格式暂不支持"
+            case .busy:return "暂时无法读取"
+            }
+        }
+        var symbol:String {
+            switch self {
+            case .ready:return "checkmark.circle"
+            case .missing:return "folder.badge.questionmark"
+            case .wrongFolder,.incompatible:return "exclamationmark.triangle"
+            case .denied:return "lock"
+            case .busy:return "clock"
+            }
+        }
+        var nextStep:String? {
+            switch self {
+            case .ready:return nil
+            case .missing:return "先打开一次 WorkBuddy，或选择实际的数据目录。"
+            case .wrongFolder:return "请选择同时包含 workbuddy.db 和 projects 的目录。"
+            case .denied:return "请检查当前 Mac 用户的文件夹读取权限，再点「重新检测」。"
+            case .incompatible:return "请确认选的是 WorkBuddy 正在使用的目录，而不是导出的备份。"
+            case .busy:return "稍等片刻，再点「重新检测」。"
+            }
+        }
+    }
+    private static func checkPath(_ path:String,directory:Bool,missing:Status)->Status {
+        var st=stat()
+        if lstat(path,&st) != 0 {
+            if errno==EACCES || errno==EPERM {return .denied}
+            if errno==ENOENT || errno==ENOTDIR {return missing}
+            return .busy
+        }
+        if (st.st_mode & S_IFMT) != (directory ? S_IFDIR : S_IFREG) {return .wrongFolder}
+        return access(path,directory ? R_OK|X_OK : R_OK)==0 ? .ready : .denied
+    }
+    static func status(_ url:URL)->Status {
+        let db=url.appendingPathComponent("workbuddy.db")
+        let path=db.path, walPath=path+"-wal", journal=path+"-journal"
+        for (item,directory,missing) in [(url.path,true,Status.missing),(url.appendingPathComponent("projects").path,true,.wrongFolder),(path,false,.wrongFolder)] {
+            let verdict=checkPath(item,directory:directory,missing:missing)
+            if verdict != .ready {return verdict}
+        }
+        guard let before=Schedules.stamp(path) else{return .busy}
+        let wal=Schedules.stamp(walPath)
+        let live=wal != nil && Schedules.stamp(path+"-shm") != nil
+        if !live && !((wal?.bytes==0 || (wal==nil && Schedules.absent(walPath))) && Schedules.absent(journal)) {return .busy}
+        let uri=db.absoluteString+(live ? "?mode=ro" : "?mode=ro&immutable=1")
+        var handle:OpaquePointer?,query:OpaquePointer?
+        defer {if let query {sqlite3_finalize(query)};if let handle {sqlite3_close(handle)}}
+        let opened=sqlite3_open_v2(uri,&handle,SQLITE_OPEN_READONLY|SQLITE_OPEN_URI,nil)
+        var result=opened
+        if opened==SQLITE_OK {
+            result=sqlite3_prepare_v2(handle,"SELECT id, deleted_at FROM sessions LIMIT 0",-1,&query,nil)
+            if result==SQLITE_OK,let query {
+                let finish=sqlite3_step(query)
+                result=finish==SQLITE_DONE ? SQLITE_OK : finish
+            }
+        }
+        guard let after=Schedules.stamp(path),after.dev==before.dev,after.ino==before.ino else{return .busy}
+        if !live && (before != after || wal != Schedules.stamp(walPath) || !Schedules.absent(journal)) {return .busy}
+        switch result & 255 {
+        case SQLITE_OK:return .ready
+        case SQLITE_NOTADB,SQLITE_CORRUPT,SQLITE_ERROR:return .incompatible
+        case SQLITE_PERM,SQLITE_AUTH:return .denied
+        default:return .busy
+        }
+    }
+    static func problem(_ root:URL)->String? {
+        let issue=status(root)
+        guard let action=issue.nextStep else{return nil}
+        return issue.title+"。"+action
+    }
+    static func overlap(_ a:URL,_ b:URL)->Bool {
+        let ap=a.path,bp=b.path
+        if ap==bp || ap.hasPrefix(bp+"/") || bp.hasPrefix(ap+"/") {return true}
+        if let sa=Schedules.stamp(a.appendingPathComponent("workbuddy.db").path),
+           let sb=Schedules.stamp(b.appendingPathComponent("workbuddy.db").path) {
+            return sa.dev==sb.dev && sa.ino==sb.ino
+        }
+        return false
+    }
+}
+
+struct DirectoryPreferenceShelf:Codable {
+    struct Entry:Codable {
+        var read:SavedReadProfile?
+        var personal:[String:String]?
+    }
+    static let key="workBuddyDirectoryPreferences.v1"
+    private var entries:[String:Entry]=[:]
+    mutating func put(_ entry:Entry,at source:URL) {
+        entries[source.path]=(entry.read != nil || entry.personal?.isEmpty==false) ? entry : nil
+    }
+    func get(_ source:URL)->Entry {
+        entries[source.path] ?? Entry(read:nil,personal:nil)
+    }
+}
+
 @MainActor final class DeskModel: ObservableObject {
+    static let showScheduledKey="showScheduledSessions"
+    static let countScheduledUnreadKey="countScheduledInUnread.v1"
     static let defaultBuckets: Set<Bucket> = [.lastHour, .oneToThree, .threeToFive, .fiveToTwelve]
     @Published var profile: Profile
     @Published var snapshots: [Profile: Snapshot] = [:]
-    @Published var search: [Profile: String] = [:]
     @Published var openBuckets: [Profile: Set<Bucket>] = [:]
     @Published var phases: [Profile: RunPhase] = [:]
-    @Published var readFilters:[Profile:ReadMark]=[:]
     @Published var busy = false
     @Published var lastRefresh: Date?
-    @Published var shade: Shade
+    @Published private(set) var shade: Shade
+    @Published private(set) var showScheduled:Bool
+    @Published private(set) var countScheduledUnread:Bool
+    @Published private(set) var locationOverrides:[String:String]
+    @Published private(set) var profiles=Profile.supported
+    @Published private(set) var hideUnconfigured=true
+    static let customInstancesKey="workBuddyCustomInstances.v1"
+    static let instanceLabelsKey="workBuddyInstanceLabels.v1"
+    static let hideUnconfiguredKey="workBuddyHideUnconfigured.v1"
+    var visibleProfiles:[Profile] {
+        guard hideUnconfigured else{return profiles}
+        return profiles.filter { p in
+            if locationOverrides[p.id] != nil || snapshots[p]?.accessible==true {return true}
+            let root=sourceRoot(p)
+            return Schedules.stamp(root.appendingPathComponent("workbuddy.db").path) != nil
+                && FileManager.default.fileExists(atPath:root.appendingPathComponent("projects").path)
+        }
+    }
+    private var sourceRevision=0
     @Published var actionNotice: String?
     @Published var jumpBusy=false
+    @Published var showSourceSettings=false
     let home: URL
     let defaults: UserDefaults?
     private var watch:LogWatch?
@@ -1041,32 +1548,220 @@ struct TurnFacts {
         let wal:Schedules.Stamp?
     }
     private var metadataStamps:[Profile:MetadataStamp]=[:]
+    private var lastDeletionRetry:[Profile:TimeInterval]=[:]
     private func checkMetadataChanges() {
         var changed=Set<Profile>()
-        for profile in Profile.supported {
-            let base=home.appendingPathComponent(profile.directory).appendingPathComponent("workbuddy.db").path
+        let now=ProcessInfo.processInfo.systemUptime
+        for profile in profiles {
+            let base=sourceRoot(profile).appendingPathComponent("workbuddy.db").path
             let stamp=MetadataStamp(db:Schedules.stamp(base),wal:Schedules.stamp(base+"-wal"))
             if let prior=metadataStamps.updateValue(stamp,forKey:profile), prior != stamp {changed.insert(profile)}
             if snapshots[profile]?.runningNeedsRetry==true || snapshots[profile]?.readNeedsRetry==true {changed.insert(profile)}
+            if snapshots[profile]?.deletionsNeedRetry==true, now-(lastDeletionRetry[profile] ?? -.infinity)>=0.75 {
+                lastDeletionRetry[profile]=now
+                changed.insert(profile)
+            }
         }
         enqueue(changed)
     }
     private var debounce:Task<Void,Never>?
     private var pending=Set<Profile>()
     private var liveClients:[Profile:SessionJump.Target]=[:]
+    private var groupArt=GroupArtAllocator()
+    private var savedRead:[String:SavedReadProfile]=[:]
+    private var directoryShelf=DirectoryPreferenceShelf()
     init(home: URL, defaults: UserDefaults? = .standard) {
         self.home = home; self.defaults = defaults
-        profile = Profile.supported.first { $0.id == defaults?.string(forKey:"selectedProfile") } ?? Profile.supported[0]
+        locationOverrides=defaults?.dictionary(forKey:WorkBuddySource.key) as? [String:String] ?? [:]
+        if let encoded=defaults?.data(forKey:DirectoryPreferenceShelf.key),
+           let shelf=try? JSONDecoder().decode(DirectoryPreferenceShelf.self,from:encoded) {directoryShelf=shelf}
+        if let saved=defaults?.data(forKey:GroupArtAllocator.storageKey),let mapping=try? JSONDecoder().decode(GroupArtAllocator.self,from:saved) {groupArt=mapping}
+        if let saved=defaults?.data(forKey:SavedReadProfile.storageKey),let reads=try? JSONDecoder().decode([String:SavedReadProfile].self,from:saved) {savedRead=reads}
+        let storedLocations=defaults?.dictionary(forKey:WorkBuddySource.key) as? [String:String] ?? [:]
+        let storedLabels=defaults?.dictionary(forKey:Self.instanceLabelsKey) as? [String:String] ?? [:]
+        var loaded=Profile.supported.map{Profile(id:$0.id,label:storedLabels[$0.id] ?? $0.label,directory:$0.directory)}
+        if let data=defaults?.data(forKey:Self.customInstancesKey),
+           let custom=try? JSONDecoder().decode([Profile].self,from:data) {
+            for p in custom where p.id.hasPrefix("custom-") && storedLocations[p.id]?.hasPrefix("/")==true
+                && !loaded.contains(p) {
+                let path=WorkBuddySource.root(p,home:home,locations:storedLocations)
+                if !loaded.contains(where:{WorkBuddySource.overlap(path,WorkBuddySource.root($0,home:home,locations:storedLocations))}) {
+                    loaded.append(p)
+                }
+            }
+        }
+        profiles=loaded
+        profile = loaded.first { $0.id == defaults?.string(forKey:"selectedProfile") } ?? loaded[0]
         shade = Shade(rawValue: defaults?.string(forKey:"boardTheme") ?? "") ?? .system
+        showScheduled = defaults?.object(forKey:Self.showScheduledKey) as? Bool ?? true
+        countScheduledUnread = defaults?.object(forKey:Self.countScheduledUnreadKey) as? Bool ?? true
+        hideUnconfigured=defaults?.object(forKey:Self.hideUnconfiguredKey) as? Bool ?? true
+        ensureVisibleSelection()
     }
+    private func ensureVisibleSelection() {
+        if !visibleProfiles.contains(profile),let next=visibleProfiles.first {choose(next)}
+    }
+    func setHideUnconfigured(_ value:Bool) {
+        hideUnconfigured=value
+        defaults?.set(value,forKey:Self.hideUnconfiguredKey)
+        ensureVisibleSelection()
+    }
+    private func storeProfiles() {
+        let custom=profiles.filter{ !$0.isBuiltIn }
+        if let bytes=try? JSONEncoder().encode(custom) {defaults?.set(bytes,forKey:Self.customInstancesKey)}
+        let labels=Dictionary(uniqueKeysWithValues:profiles.filter(\.isBuiltIn).map{($0.id,$0.label)})
+        defaults?.set(labels,forKey:Self.instanceLabelsKey)
+    }
+    func renameInstance(_ p:Profile,to label:String) {
+        let value=String(label.trimmingCharacters(in:.whitespacesAndNewlines).prefix(48))
+        guard !value.isEmpty,let index=profiles.firstIndex(of:p) else{return}
+        let next=Profile(id:p.id,label:value,directory:p.directory)
+        profiles[index]=next
+        if profile==p {profile=next}
+        storeProfiles()
+    }
+    func addInstance(_ folder:URL)->String? {
+        let token="custom-"+UUID().uuidString.lowercased()
+        let p=Profile(id:token,label:String(folder.lastPathComponent.prefix(48)),directory:".workbuddy-"+token)
+        if let error=setDirectory(folder,for:p) {return error}
+        profiles.append(p)
+        storeProfiles()
+        if metadataTimer != nil {installWatch()}
+        choose(p)
+        enqueue([p])
+        return nil
+    }
+    func removeInstance(_ p:Profile) {
+        guard !p.isBuiltIn,profiles.contains(p) else{return}
+        let url=sourceRoot(p)
+        directoryShelf.put(.init(read:savedRead[p.id],personal:groupArt.personalArt?[p.id]),at:url)
+        if let bytes=try? JSONEncoder().encode(directoryShelf) {defaults?.set(bytes,forKey:DirectoryPreferenceShelf.key)}
+        sourceRevision+=1
+        profiles.removeAll{$0==p}
+        locationOverrides.removeValue(forKey:p.id)
+        defaults?.set(locationOverrides,forKey:WorkBuddySource.key)
+        storeProfiles()
+        pending.remove(p)
+        snapshots.removeValue(forKey:p)
+        liveClients.removeValue(forKey:p)
+        openBuckets.removeValue(forKey:p)
+        metadataStamps.removeValue(forKey:p)
+        lastDeletionRetry.removeValue(forKey:p)
+        savedRead.removeValue(forKey:p.id)
+        groupArt.byProfile.removeValue(forKey:p.id)
+        groupArt.personalArt?.removeValue(forKey:p.id)
+        storeArt()
+        if let bytes=try? JSONEncoder().encode(savedRead) {defaults?.set(bytes,forKey:SavedReadProfile.storageKey)}
+        if profile==p {choose(visibleProfiles.first ?? profiles[0])}
+        if metadataTimer != nil {installWatch()}
+    }
+    func sourceRoot(_ p:Profile)->URL {WorkBuddySource.root(p,home:home,locations:locationOverrides)}
+    func directoryReport(_ p:Profile)->WorkBuddySource.Status {WorkBuddySource.status(sourceRoot(p))}
+    private func runtime(_ p:Profile)->SessionJump.Target? {
+        SessionJump.target(p,home,source:sourceRoot(p),custom:locationOverrides[p.id] != nil)
+    }
+    func setDirectory(_ folder:URL?,for p:Profile)->String? {
+        guard folder != nil || p.isBuiltIn else{return "请使用移除实例。"}
+        var candidate=locationOverrides
+        if let folder {
+            guard folder.isFileURL else {return "请选择本地文件夹。"}
+            let canonical=folder.standardizedFileURL.resolvingSymlinksInPath()
+            if let problem=WorkBuddySource.problem(canonical) {return problem}
+            let automatic=WorkBuddySource.root(p,home:home,locations:[:])
+            candidate[p.id]=p.isBuiltIn && canonical==automatic ? nil : canonical.path
+        } else {candidate.removeValue(forKey:p.id)}
+        let next=WorkBuddySource.root(p,home:home,locations:candidate)
+        for other in profiles where other != p {
+            if WorkBuddySource.overlap(next,WorkBuddySource.root(other,home:home,locations:candidate)) {
+                return "这个目录与\(other.label) 的数据目录重复或重叠，请换一个。"
+            }
+        }
+        guard candidate != locationOverrides else{return nil}
+        let old=sourceRoot(p)
+        directoryShelf.put(.init(read:savedRead[p.id],personal:groupArt.personalArt?[p.id]),at:old)
+        let restored=directoryShelf.get(next)
+        if let encoded=try? JSONEncoder().encode(directoryShelf) {defaults?.set(encoded,forKey:DirectoryPreferenceShelf.key)}
+        sourceRevision+=1
+        locationOverrides=candidate
+        defaults?.set(candidate,forKey:WorkBuddySource.key)
+        snapshots.removeValue(forKey:p)
+        liveClients.removeValue(forKey:p)
+        groupArt.byProfile.removeValue(forKey:p.id)
+        var personal=groupArt.personalArt ?? [:]
+        personal[p.id]=restored.personal
+        groupArt.personalArt=personal
+        storeArt()
+        savedRead[p.id]=restored.read
+        if let encoded=try? JSONEncoder().encode(savedRead) {defaults?.set(encoded,forKey:SavedReadProfile.storageKey)}
+        metadataStamps.removeValue(forKey:p)
+        lastDeletionRetry.removeValue(forKey:p)
+        if metadataTimer != nil {installWatch()}
+        ensureVisibleSelection()
+        enqueue([p])
+        return nil
+    }
+    func restoreDefaultExpansion(in p:Profile) {openBuckets[p]=Self.defaultBuckets}
     func choose(_ p: Profile) {
         profile = p
         defaults?.set(p.id,forKey:"selectedProfile")
     }
     func setShade(_ s: Shade) { shade = s; defaults?.set(s.rawValue,forKey:"boardTheme") }
-    func phase(_ card: Session) -> RunPhase {
+    func setShowScheduled(_ value:Bool) {
+        showScheduled=value
+        defaults?.set(value,forKey:Self.showScheduledKey)
+    }
+    func setCountScheduledUnread(_ value:Bool) {
+        countScheduledUnread=value
+        defaults?.set(value,forKey:Self.countScheduledUnreadKey)
+    }
+    func unreadTotal(_ sessions:[Session])->Int {
+        sessions.reduce(0){sum,s in
+            sum+(s.readMark == .unread && (countScheduledUnread || s.schedule==nil) ? 1 : 0)
+        }
+    }
+    func currentUnreadTotal()->Int? {
+        guard let snapshot=snapshots[profile],snapshot.accessible else{return nil}
+        return unreadTotal(snapshot.sessions)
+    }
+    func visibleSessions(_ sessions:[Session])->[Session] {
+        showScheduled ? sessions : sessions.filter{$0.schedule==nil}
+    }
+    func totals(in p:Profile)->InstancePhaseTotals? {
+        guard let snap=snapshots[p],snap.accessible else{return nil}
+        return InstancePhaseTotals(visibleSessions(snap.sessions).map{phase($0,in:p)})
+    }
+    func artChoice(_ card:Session,in p:Profile)->ArtChoice? {
+        guard let membership=snapshots[p]?.groupMembership,membership.knownIDs.contains(card.id),
+              let current=snapshots[p]?.sessions.first(where:{$0.id==card.id}) else{return nil}
+        return ArtChoice(profile:p,session:card.id,group:membership.groups[card.id],current:current.artID)
+    }
+    func applyArt(_ id:String,choice:ArtChoice)->Bool {
+        let p=choice.profile
+        let database=sourceRoot(p).appendingPathComponent("workbuddy.db")
+        guard let live=NativeGroups.load(database),live.knownIDs.contains(choice.session),
+              live.groups[choice.session]==choice.group,
+              groupArt.pick(id,group:choice.group,profile:p.id,session:choice.session,allowed:GroupArtCatalog.selectableIDs) else{
+            enqueue([p])
+            return false
+        }
+        storeArt()
+        snapshots=Dictionary(uniqueKeysWithValues:snapshots.map{(key,value) in (key,decorating(value,in:key))})
+        return true
+    }
+    private func storeArt() {
+        if let encoded=try? JSONEncoder().encode(groupArt) {defaults?.set(encoded,forKey:GroupArtAllocator.storageKey)}
+    }
+    private func decorating(_ snapshot:Snapshot,in p:Profile)->Snapshot {
+        var snapshot=snapshot
+        for i in snapshot.sessions.indices {
+            snapshot.sessions[i].artID=groupArt.art(profile:p.id,session:snapshot.sessions[i].id)
+        }
+        return snapshot
+    }
+    func phase(_ card:Session)->RunPhase {phase(card,in:profile)}
+    func phase(_ card: Session,in p:Profile) -> RunPhase {
         guard card.status == .running else{return card.status}
-        guard let live=liveClients[profile],!live.app.isTerminated else{return .unknown}
+        guard let live=liveClients[p],!live.app.isTerminated else{return .unknown}
         if let started=live.app.launchDate,let prompt=card.prompt,started.timeIntervalSince(prompt)>2 {return .unknown}
         return .running
     }
@@ -1079,15 +1774,19 @@ struct TurnFacts {
         }
         RunLoop.main.add(timer,forMode:.common)
         metadataTimer=timer
-        watch=LogWatch(root:home) { [weak self] ids in
+        installWatch()
+    }
+    private func installWatch() {
+        let locations=Dictionary(uniqueKeysWithValues:profiles.map{($0,sourceRoot($0))})
+        watch=LogWatch(root:home,locations:locations) { [weak self] ids in
             Task { @MainActor in
                 guard let self else {return}
-                self.enqueue(Set(Profile.supported.filter{ids.contains($0.id)}))
+                self.enqueue(Set(self.profiles.filter{ids.contains($0.id)}))
             }
         }
     }
     private func enqueue(_ profiles:Set<Profile>) {
-        pending.formUnion(profiles)
+        pending.formUnion(profiles.intersection(self.profiles))
         guard debounce == nil, !busy, !pending.isEmpty else {return}
         debounce=Task { [weak self] in
             try? await Task.sleep(nanoseconds:100_000_000)
@@ -1097,20 +1796,32 @@ struct TurnFacts {
         }
     }
     func jump(_ card: Session, in p: Profile) {
-        guard !jumpBusy, profile == p,
-              let url=SessionJump.nativeURL(card.id),
-              let current=snapshots[p]?.sessions.first(where:{$0.id==card.id}),current.id==card.id
-        else { actionNotice="无法确认这张卡片的来源，未跳转。";return }
-        guard let target=SessionJump.target(p,home) else {
-            actionNotice="找不到 \(p.label) 的可靠运行身份，请先打开该 WorkBuddy 实例。";return
-        }
+        guard !jumpBusy, profile == p, let url=SessionJump.nativeURL(card.id) else {return}
+        guard snapshots[p]?.sessions.contains(where:{$0.id==card.id})==true else {return}
         jumpBusy=true; actionNotice=nil
-        let pid=target.pid
+        let source=sourceRoot(p)
+        let database=source.appendingPathComponent("workbuddy.db")
         Task {
+            defer {jumpBusy=false}
+            let verified=await Task.detached(priority:.userInitiated) {NativeDeletions.load(database)}.value
+            guard self.profile == p, sourceRoot(p)==source,
+                  snapshots[p]?.sessions.contains(where:{$0.id==card.id})==true else {return}
+            guard let verified else {
+                enqueue([p])
+                actionNotice="暂时无法核对这条会话，请稍后再试。"
+                return
+            }
+            if verified.ids.contains(card.id) {
+                enqueue([p])
+                return
+            }
+            guard let target=runtime(p) else {
+                actionNotice="找不到 \(p.label) 的可靠运行身份，请先打开该 WorkBuddy 实例。";return
+            }
+            let pid=target.pid
             let problem=await Task.detached(priority:.userInitiated) { SessionJump.deliver(url,to:pid) }.value
-            jumpBusy=false
             if let problem { actionNotice=problem; return }
-            guard SessionJump.target(p,home)?.pid==pid else {
+            guard runtime(p)?.pid==pid else {
                 actionNotice="目标实例已变化，不能确认跳转。"; return
             }
         }
@@ -1120,7 +1831,7 @@ struct TurnFacts {
     }
     func refresh() {
         guard defaults != nil else {return}
-        pending.formUnion(Profile.supported)
+        pending.formUnion(profiles)
         runPending()
     }
     private func runPending() {
@@ -1129,55 +1840,315 @@ struct TurnFacts {
         pending.removeAll()
         busy = true
         let home = self.home
+        let version=sourceRevision
+        let roots=Dictionary(uniqueKeysWithValues:requested.map{($0,sourceRoot($0))})
         let previous=snapshots
+        let readBefore=savedRead
         Task {
-            let data = await Task.detached(priority: .utility) {
-                Dictionary(uniqueKeysWithValues: requested.map { ($0, History.snapshot(for: $0, at: home,
+            var data = await Task.detached(priority: .utility) {
+                Dictionary(uniqueKeysWithValues: requested.map { ($0, History.snapshot(for: $0, at: home,source:roots[$0],
                     cachedSchedules:previous[$0]?.scheduleCache, cachedLogs:previous[$0]?.logCache ?? [:],
-                    cachedTitles:previous[$0]?.nativeTitles,priorWorking:previous[$0])) })
+                    cachedTitles:previous[$0]?.nativeTitles,priorWorking:previous[$0],priorRead:readBefore[$0.id])) })
             }.value
+            guard version==sourceRevision else {
+                busy=false
+                enqueue(requested)
+                return
+            }
             var clients:[Profile:SessionJump.Target]=[:]
-            for p in Profile.supported {clients[p]=SessionJump.target(p,home)}
+            for p in profiles {clients[p]=runtime(p)}
             liveClients=clients
+            let feeds=Dictionary(uniqueKeysWithValues:data.compactMap { profile,snapshot in snapshot.groupMembership.map{(profile.id,$0)} })
+            let oldArt=groupArt
+            groupArt.reconcile(feeds,pools:GroupArtCatalog.pools)
+            if groupArt != oldArt {storeArt()}
+            for p in Array(data.keys) {
+                if let snapshot=data[p] {data[p]=decorating(snapshot,in:p)}
+            }
+            var readChanged=false
+            for (p,snapshot) in data {
+                guard let verified=snapshot.savedReadUpdate,verified != savedRead[p.id] else{continue}
+                savedRead[p.id]=verified
+                readChanged=true
+            }
+            if readChanged,let encoded=try? JSONEncoder().encode(savedRead) {defaults?.set(encoded,forKey:SavedReadProfile.storageKey)}
             snapshots.merge(data){_,new in new}; busy=false; lastRefresh=Date()
+            ensureVisibleSelection()
             enqueue([])
             if ProcessInfo.processInfo.environment["BUDDYDESK_LIVE_CHECK"]=="1" {
                 let w=NSApplication.shared.windows.first { $0.title=="BuddyDesk" && $0.isVisible }
-                let counts=Profile.supported.map { p in "\(p.id):\(snapshots[p]?.sessions.count ?? 0)" }.joined(separator:",")
-                let open=Profile.supported.filter { SessionJump.target($0,home) != nil }.map(\.id).joined(separator:",")
-                let grouped=Profile.supported.map { p in
+                let counts=profiles.map { p in "\(p.id):\(snapshots[p]?.sessions.count ?? 0)" }.joined(separator:",")
+                let open=profiles.filter { runtime($0) != nil }.map(\.id).joined(separator:",")
+                let grouped=profiles.map { p in
                     let sessions=snapshots[p]?.sessions ?? []
                     let buckets=Dictionary(grouping:sessions){Bucket.of($0.boardTime,now:Date())}
                     return "\(p.id):\(sessions.filter{$0.schedule != nil}.count)/\(buckets.values.flatMap{BoardEntry.inBucket($0)}.filter{$0.grouped}.count)"
                 }.joined(separator:",")
-                let phases=Profile.supported.map { p in "\(p.id):\(snapshots[p]?.sessions.filter{$0.status == .running}.count ?? 0)/\(snapshots[p]?.sessions.filter{$0.status == .completed}.count ?? 0)" }.joined(separator:",")
-                let renames=Profile.supported.map { p in "\(p.id):\(snapshots[p]?.nativeTitles?.titles.count ?? 0)" }.joined(separator:",")
+                let phases=profiles.map { p in "\(p.id):\(snapshots[p]?.sessions.filter{$0.status == .running}.count ?? 0)/\(snapshots[p]?.sessions.filter{$0.status == .completed}.count ?? 0)" }.joined(separator:",")
+                let renames=profiles.map { p in "\(p.id):\(snapshots[p]?.nativeTitles?.titles.count ?? 0)" }.joined(separator:",")
                 print("NATIVE_TITLES \(renames)")
                 print("BUDDYDESK_LIVE running/completed=\(phases)")
-                print("BUDDYDESK_LIVE version=0.6.1 visible=\(w != nil) sessions=\(counts) matchedScheduled/stacks=\(grouped) routedProfiles=\(open)")
+                print("BUDDYDESK_LIVE version=0.6.20 visible=\(w != nil) sessions=\(counts) matchedScheduled/stacks=\(grouped) routedProfiles=\(open)")
                 fflush(stdout)
             }
         }
     }
 }
+@MainActor enum BuddyAppIcon {
+    private static let artwork=Bundle.main.url(forResource:"BuddyDesk",withExtension:"icns").flatMap(NSImage.init(contentsOf:))
+    static func menuGlyph()->NSImage {
+        let glyph=NSImage(size:NSSize(width:17,height:17),flipped:true) { _ in
+            NSColor.black.setStroke()
+            let path=NSBezierPath()
+            path.lineWidth=1.5
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            func line(_ a:CGFloat,_ b:CGFloat,_ c:CGFloat,_ d:CGFloat) {
+                path.move(to:NSPoint(x:a,y:b));path.line(to:NSPoint(x:c,y:d))
+            }
+            path.move(to:NSPoint(x:1.8,y:6.7))
+            for (x,y) in [(11.0,3.3),(15.0,5.2),(15.0,7.5),(6.0,10.4),(1.8,8.4)] {
+                path.line(to:NSPoint(x:x,y:y))
+            }
+            path.close()
+            line(2.8,8.9,2.8,12.9)
+            line(6.0,10.4,6.0,14.7)
+            line(10.4,9.0,10.4,12.2)
+            line(14.2,7.9,14.2,12.3)
+            path.stroke()
+            return true
+        }
+        glyph.isTemplate=true
+        return glyph
+    }
+    static func image(size:CGFloat)->NSImage? {
+        guard let artwork else{return nil}
+        let rounded=NSImage(size:NSSize(width:size,height:size),flipped:false) { bounds in
+            NSGraphicsContext.saveGraphicsState()
+            defer {NSGraphicsContext.restoreGraphicsState()}
+            let radius=min(bounds.width,bounds.height)*0.24
+            NSBezierPath(roundedRect:bounds,xRadius:radius,yRadius:radius).addClip()
+            artwork.draw(in:bounds)
+            return true
+        }
+        rounded.isTemplate=false
+        return rounded
+    }
+}
+
+struct QuickSettingsCard: View {
+    @ObservedObject var vm:DeskModel
+    var showSources:(()->Void)?=nil
+    @Environment(\.colorScheme) private var systemScheme
+    private var theme:ColorScheme {vm.shade == .system ? systemScheme : vm.shade == .dark ? .dark : .light}
+    var body:some View {
+        VStack(alignment:.leading,spacing:11) {
+            VStack(alignment:.leading,spacing:3) {
+                Text("快速设置").font(.headline)
+                Text("选中即生效，无需保存").font(.caption).foregroundStyle(.secondary)
+            }
+            VStack(alignment:.leading,spacing:5) {
+                Text("主题").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Picker("主题",selection:Binding(get:{vm.shade},set:vm.setShade)) {
+                    ForEach(Shade.allCases) { option in Text(option.title).tag(option) }
+                }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("quick-settings-theme")
+            }
+            VStack(alignment:.leading,spacing:6) {
+                Text("看板显示").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                VStack(alignment:.leading,spacing:4) {
+                    Toggle("显示定时任务会话",isOn:Binding(get:{vm.showScheduled},set:vm.setShowScheduled))
+                        .toggleStyle(.switch).accessibilityIdentifier("quick-settings-schedules")
+                    Text("对实例 A、B、C 生效，包括单卡与叠卡。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.padding(9).background(Color.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:8))
+                Text("只影响看板显示，不会停止任务，也不改变未读统计。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            VStack(alignment:.leading,spacing:5) {
+                HStack {
+                    Text("未读统计").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(vm.profile.label+" · 未读 "+(vm.currentUnreadTotal().map(String.init) ?? "—"))
+                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings-unread-total")
+                }
+                VStack(alignment:.leading,spacing:4) {
+                    Toggle("未读统计包含定时任务",
+                           isOn:Binding(get:{vm.countScheduledUnread},set:vm.setCountScheduledUnread))
+                        .toggleStyle(.switch).accessibilityIdentifier("count-scheduled-in-unread")
+                    Text("对所有实例生效，只改变未读合计，不改变卡片上的已读或未读标记。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.padding(9).background(Color.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:8))
+            }
+            if let showSources {
+                Divider()
+                Button(action:showSources) {
+                    Label("WorkBuddy 数据目录…",systemImage:"folder")
+                }.accessibilityIdentifier("workbuddy-source-settings")
+            }
+        }.padding(15).frame(width:310,alignment:.leading)
+            .background(Theme.hex(theme == .dark ? 0x222B39 : 0xFCFDFF))
+            .environment(\.colorScheme,theme)
+            .accessibilityElement(children:.contain).accessibilityIdentifier("quick-settings-panel")
+    }
+}
+
+struct WorkBuddySourceSettings:View {
+    @ObservedObject var vm:DeskModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var reports:[Profile:WorkBuddySource.Status]=[:]
+    @State private var notices:[Profile:String]=[:]
+    @State private var addNotice:String?
+    @State private var renaming:Profile?
+    @State private var renameShown=false
+    @State private var label=""
+    var body:some View {
+        VStack(alignment:.leading,spacing:13) {
+            VStack(alignment:.leading,spacing:4) {
+                Text("WorkBuddy 数据目录").font(.title3.bold())
+                Text("自动识别 A、B、C 的默认目录。也可以添加使用其他目录的 WorkBuddy 实例。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+            Toggle("隐藏未配置的空实例",isOn:Binding(get:{vm.hideUnconfigured},set:{vm.setHideUnconfigured($0)}))
+            ScrollView {
+                VStack(spacing:0) {
+                    ForEach(vm.profiles) { p in
+                        if p != vm.profiles.first {Divider().padding(.horizontal,12)}
+                        sourceRow(p)
+                    }
+                }
+            }.frame(height:vm.profiles.count>3 ? 320 : 279)
+             .background(.background,in:RoundedRectangle(cornerRadius:9))
+             .overlay {RoundedRectangle(cornerRadius:9).strokeBorder(Color.primary.opacity(0.12)).allowsHitTesting(false)}
+            if let addNotice {Text(addNotice).font(.caption).foregroundStyle(.secondary)}
+            HStack {
+                Button("添加实例…"){select(nil)}
+                Label("仅在本机读取，不修改 WorkBuddy 文件",systemImage:"lock").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("重新检测"){notices.removeAll();detect();vm.refresh()}
+                Button("关闭"){dismiss()}.keyboardShortcut(.defaultAction)
+            }
+        }.padding(20).frame(minWidth:550,idealWidth:575).onAppear(perform:detect).onExitCommand{dismiss()}
+         .alert("重命名实例",isPresented:$renameShown) {
+             TextField("实例名称",text:$label)
+             Button("取消",role:.cancel){}
+             Button("保存"){if let p=renaming {vm.renameInstance(p,to:label)}}
+         }
+    }
+    private func sourceRow(_ p:Profile)->some View {
+        let status=reports[p]
+        let path=vm.sourceRoot(p).path
+        let home=vm.home.resolvingSymlinksInPath().path
+        let display=path.hasPrefix(home+"/") ? "~"+String(path.dropFirst(home.count)) : path
+        return HStack(alignment:.top,spacing:14) {
+            VStack(alignment:.leading,spacing:4) {
+                HStack(spacing:8) {
+                    Text(p.label).fontWeight(.semibold)
+                    Text(vm.locationOverrides[p.id]==nil ? "自动" : "手动").font(.caption2).foregroundStyle(.secondary)
+                    if let status {
+                        Label(status.title,systemImage:status.symbol).font(.caption)
+                            .foregroundStyle(status == .ready ? Color.secondary : Color.primary)
+                    }
+                }
+                Text(display).font(.system(.caption,design:.monospaced)).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(path)
+                if let next=notices[p] ?? status?.nextStep {
+                    Text(next).font(.caption).foregroundStyle(.primary)
+                        .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("workbuddy-source-feedback-"+p.id)
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            VStack(alignment:.trailing,spacing:6) {
+                Button("选择目录…"){select(p)}.accessibilityIdentifier("workbuddy-choose-"+p.id)
+                Button("重命名…"){renaming=p;label=p.label;renameShown=true}
+                if !p.isBuiltIn {
+                    Button("移除实例"){vm.removeInstance(p);detect()}
+                        .help("只移除 BuddyDesk 中的绑定，不删除 WorkBuddy 数据。")
+                } else if vm.locationOverrides[p.id] != nil {
+                    Button("恢复自动"){finish(vm.setDirectory(nil,for:p),p)}
+                        .accessibilityIdentifier("workbuddy-reset-"+p.id)
+                }
+            }
+        }.padding(12).accessibilityIdentifier("workbuddy-location-"+p.id)
+    }
+    private func select(_ p:Profile?) {
+        let panel=NSOpenPanel()
+        panel.title=p.map{"选择 \($0.label) 的 WorkBuddy 数据目录"} ?? "添加 WorkBuddy 实例"
+        panel.canChooseDirectories=true
+        panel.canChooseFiles=false
+        panel.allowsMultipleSelection=false
+        panel.canCreateDirectories=false
+        panel.showsHiddenFiles=true
+        panel.prompt="选用目录"
+        panel.directoryURL=p.map(vm.sourceRoot).flatMap{FileManager.default.fileExists(atPath:$0.path) ? $0 : nil} ?? vm.home
+        panel.begin {result in
+            if result == .OK,let url=panel.url {
+                if let p {finish(vm.setDirectory(url,for:p),p)}
+                else {addNotice=vm.addInstance(url);detect()}
+            }
+        }
+    }
+    private func detect() {reports=Dictionary(uniqueKeysWithValues:vm.profiles.map{($0,vm.directoryReport($0))})}
+    private func finish(_ error:String?,_ p:Profile) {notices[p]=error;detect()}
+}
+
+@MainActor private final class SettingsKeyboardState:ObservableObject {
+    @Published private(set) var keyboard=false
+    private var monitor:Any?
+    static func updated(_ prior:Bool,type:NSEvent.EventType,key:UInt16)->Bool {
+        switch type {
+        case .leftMouseDown,.rightMouseDown,.otherMouseDown:return false
+        case .keyDown where key==48:return true
+        default:return prior
+        }
+    }
+    func start() {
+        guard monitor==nil else{return}
+        monitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.leftMouseDown,.rightMouseDown,.otherMouseDown]) { [weak self] event in
+            guard let self else{return event}
+            let next=Self.updated(self.keyboard,type:event.type,key:event.type == .keyDown ? event.keyCode : 0)
+            if self.keyboard != next { self.keyboard=next }
+            return event
+        }
+    }
+    func stop() {
+        if let monitor {NSEvent.removeMonitor(monitor);self.monitor=nil}
+    }
+}
+
+private struct QuietGearFocus:ViewModifier {
+    @ViewBuilder func body(content:Content)->some View {
+        if #available(macOS 14.0,*) {content.focusEffectDisabled()}
+        else {content}
+    }
+}
+
 struct DeskView: View {
     @ObservedObject var vm: DeskModel
     @Environment(\.colorScheme) private var systemScheme
     @State private var anchor = Date()
     @State private var burst:BurstSelection?
+    @State private var showQuickSettings=false
+    @State private var hoveredPhase:RunPhase?
+    @StateObject private var settingsKeyboard=SettingsKeyboardState()
+    @FocusState private var gearFocused:Bool
+    @FocusState private var instanceFocused:Profile?
+    @State private var choosingArt:ArtChoice?
     @FocusState private var stackFocus:String?
     let timer = Timer.publish(every: 15, on:.main, in:.common).autoconnect()
     let fallbackTimer = Timer.publish(every: 0.35, on:.main, in:.common).autoconnect()
     private var theme: ColorScheme { vm.shade == .system ? systemScheme : vm.shade == .dark ? .dark : .light }
     var body: some View {
         let selected=vm.profile
-        let snap=vm.snapshots[selected]
+        let noInstances=vm.visibleProfiles.isEmpty
+        let snap=noInstances ? nil : vm.snapshots[selected]
         let all=snap?.sessions ?? []
-        let content=matching(all, selected)
+        let visible=vm.visibleSessions(all)
+        let content=matching(visible, selected)
+        let activeBurst=burst.flatMap{ $0.retaining(vm.visibleSessions(vm.snapshots[$0.profile]?.sessions ?? [])) }
         return VStack(spacing:0) {
             tabs
             Divider()
-            toolbar(all, filtered:content, selected:selected)
+            toolbar(visible,filtered:content,selected:selected)
             Divider()
             if let notice=vm.actionNotice {
                 HStack {
@@ -1188,12 +2159,20 @@ struct DeskView: View {
                 }.padding(.horizontal,Theme.margin).padding(.vertical,7)
                 Divider()
             }
-            board(all, filtered:content, selected:selected, accessible:snap?.accessible)
-                .id(selected.id)
+            if noInstances {
+                VStack(spacing:10) {
+                    Label("未找到 WorkBuddy 实例",systemImage:"folder.badge.questionmark").font(.headline)
+                    Text("打开一次 WorkBuddy，或在设置中手动添加数据目录。").foregroundStyle(.secondary)
+                    Button("设置数据目录…"){vm.showSourceSettings=true}
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else {
+                board(visible, filtered:content, selected:selected, accessible:snap?.accessible)
+                    .id(selected.id)
+            }
             Divider()
             HStack(spacing:8) {
                 Image(systemName: snap?.accessible == true ? "externaldrive" : "externaldrive.badge.exclamationmark")
-                Text(snap == nil ? "读取中" : snap?.accessible == true ? "本地只读 · \(snap?.scannedFiles ?? 0) 个日志" : "数据目录不可读")
+                Text(noInstances ? "尚未配置实例" : snap == nil ? "读取中" : snap?.accessible == true ? "本地只读 · \(snap?.scannedFiles ?? 0) 个日志" : "数据目录不可读")
                 if let n=snap?.truncatedFiles,n>0 { Text("· \(n) 个长日志仅扫描首尾") }
                 Spacer()
                 if let d=vm.lastRefresh { Text("更新 \(d.formatted(date:.omitted,time:.shortened))") }
@@ -1201,29 +2180,59 @@ struct DeskView: View {
             }.font(.system(size:11)).foregroundStyle(.secondary)
                 .padding(.horizontal,Theme.margin).frame(height:26)
         }
-        .allowsHitTesting(burst == nil).accessibilityHidden(burst != nil)
+        .allowsHitTesting(activeBurst == nil).accessibilityHidden(activeBurst != nil)
         .overlay {
-            if let burst {
-                BurstView(selection:updatedBurst(burst),phase:vm.phase,close:{closeBurst()},open:{ run in
+            if let burst=activeBurst {
+                BurstView(selection:burst,phase:vm.phase,close:{closeBurst()},open:{ run in
                     closeBurst(); vm.jump(run,in:burst.profile)
-                }).id(burst.id).zIndex(1)
+                },chooseArt:{chooseIcon($0,in:burst.profile)}).id(burst.id).zIndex(1)
+            }
+        }
+        .overlayPreferenceValue(PhaseHelpAnchors.self) { positions in
+            if activeBurst==nil, !vm.showSourceSettings, choosingArt==nil, !showQuickSettings,
+               let phase=hoveredPhase,let position=positions[phase] {
+                GeometryReader { geometry in
+                    let anchor=geometry[position]
+                    let width=min(245,max(140,geometry.size.width-24))
+                    let x=min(max(anchor.midX-width/2,12),geometry.size.width-width-12)
+                    VStack(alignment:.leading,spacing:5) {
+                        Label(phase.title,systemImage:phase.icon)
+                            .font(.system(size:12,weight:.semibold)).foregroundStyle(phase.tint(theme))
+                        Text(phase.meaning).font(.system(size:12))
+                            .foregroundStyle(.primary).fixedSize(horizontal:false,vertical:true)
+                    }.padding(10).frame(width:width,alignment:.leading)
+                     .background(Theme.hex(theme == .dark ? 0x253244 : 0xFCFDFF),in:RoundedRectangle(cornerRadius:9))
+                     .overlay {RoundedRectangle(cornerRadius:9).strokeBorder(Color.primary.opacity(0.17))}
+                     .shadow(color:.black.opacity(theme == .dark ? 0.30 : 0.15),radius:8,y:3)
+                     .offset(x:x,y:anchor.maxY+5)
+                     .accessibilityIdentifier("phase-hover-explanation")
+                }.allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .sheet(isPresented:$vm.showSourceSettings) {WorkBuddySourceSettings(vm:vm)}
+        .onChange(of:vm.showSourceSettings) { if $0 {showQuickSettings=false} }
+        .sheet(item:$choosingArt) { choice in
+            GroupArtPicker(choice:choice) { id in
+                if !vm.applyArt(id,choice:choice) {vm.actionNotice="会话已移动、删除或暂时无法核对分组，请刷新后重新选择。"}
+                choosingArt=nil
             }
         }
         .coordinateSpace(name:"BuddyDeskBoard")
-        .onChange(of:selected) { _ in burst=nil }
+        .onChange(of:selected) { _ in burst=nil; hoveredPhase=nil }
+        .onChange(of:activeBurst == nil) { closed in
+            if closed {burst=nil}
+        }
         .frame(minWidth: 640,minHeight: 420)
         .background(Theme.hex(theme == .dark ? 0x12161C : 0xF7F8FA))
         .environment(\.colorScheme,theme)
-        .onAppear { vm.startWatching(); vm.refresh() }
+        .onAppear { settingsKeyboard.start(); vm.startWatching(); vm.refresh() }
+        .onDisappear {settingsKeyboard.stop()}
         .onReceive(timer) { anchor=$0; vm.refresh() }
         .onReceive(fallbackTimer) { _ in vm.fastFallback() }
     }
-    private func updatedBurst(_ burst:BurstSelection)->BurstSelection {
-        guard let sessions=vm.snapshots[burst.profile]?.sessions else{return burst}
-        let current=Dictionary(uniqueKeysWithValues:sessions.map{($0.id,$0)})
-        var updated=burst
-        updated.entry=BoardEntry(runs:burst.entry.runs.map{current[$0.id] ?? $0})
-        return updated
+    private func chooseIcon(_ card:Session,in p:Profile) {
+        if let choice=vm.artChoice(card,in:p) {choosingArt=choice}
+        else {vm.actionNotice="暂时无法核对该会话的分组，还不能更换图标。"}
     }
     private func closeBurst() {
         guard let opened=burst else { return }
@@ -1232,64 +2241,75 @@ struct DeskView: View {
     }
     var tabs: some View {
         HStack(spacing:12) {
-            Label("BuddyDesk",systemImage:"square.grid.2x2").font(.system(size:12,weight:.semibold))
+            HStack(spacing:6) {
+                if let icon=BuddyAppIcon.image(size:18) {
+                    Image(nsImage:icon).resizable().frame(width:18,height:18).accessibilityHidden(true)
+                }
+                Text("BuddyDesk").font(.system(size:12,weight:.semibold))
+            }
             ScrollView(.horizontal,showsIndicators:false) {
                 HStack(spacing:4) {
-                    ForEach(Profile.supported) { p in
-                            Button { vm.choose(p) } label: {
-                            HStack(spacing:6) {
-                                Circle().fill(vm.snapshots[p]?.accessible == true ? Theme.hex(0x22A06B) : Theme.hex(0x94A3B8)).frame(width:6,height:6)
-                                Text(p.label).fontWeight(p==vm.profile ? .semibold : .regular)
-                            }.padding(.horizontal,11).frame(height:28)
-                                .background(p==vm.profile ? Color.primary.opacity(0.075) : .clear,in:RoundedRectangle(cornerRadius:6))
+                    ForEach(vm.visibleProfiles) { p in
+                        let counts=vm.totals(in:p)
+                        Button {vm.choose(p)} label:{
+                            HStack(spacing:7) {
+                                Text(p.label).fontWeight(p==vm.profile ? .semibold : .regular).lineLimit(1).truncationMode(.tail).frame(maxWidth:125)
+                                ForEach(InstancePhaseTotals.order) { phase in
+                                    HStack(spacing:3) {
+                                        Circle().fill(phase.tint(theme)).frame(width:5,height:5)
+                                        Text(counts.map{String($0[phase])} ?? "—")
+                                            .font(.system(size:10,weight:.medium)).monospacedDigit()
+                                    }
+                                }
+                            }.fixedSize().padding(.horizontal,9).frame(height:28)
+                                .background(Color.primary.opacity(settingsKeyboard.keyboard && instanceFocused==p ? 0.16 : (p==vm.profile ? 0.075 : 0)),
+                                            in:RoundedRectangle(cornerRadius:6))
                         }.buttonStyle(.plain)
-                        .help(vm.snapshots[p]?.accessible == true ? "本地数据可读；不代表客户端已在线" : "本地数据不可用或未扫描")
+                        .focused($instanceFocused,equals:p).modifier(QuietGearFocus())
+                        .accessibilityAddTraits(p==vm.profile ? .isSelected : [])
+                        .help(counts?.hint ?? "本地数据不可用或未扫描")
+                        .accessibilityLabel(p.label+"，"+(counts?.hint ?? "暂无状态统计"))
+                        .accessibilityIdentifier("instance-status-"+p.id)
                     }
                 }
             }
-            Menu { ForEach(Shade.allCases) { s in Button(s.title) { vm.setShade(s) } } }
-            label: { Image(systemName:"circle.lefthalf.filled") }
-                .menuStyle(.borderlessButton).fixedSize().help("切换深浅主题")
+            Button {showQuickSettings.toggle()} label:{
+                Image(systemName:"gearshape").font(.system(size:14,weight:.medium))
+                    .frame(width:29,height:25)
+                    .background(gearFocused && settingsKeyboard.keyboard ? Color.primary.opacity(0.14) : .clear,
+                                in:RoundedRectangle(cornerRadius:5)).contentShape(Rectangle())
+            }.buttonStyle(.plain).focused($gearFocused).modifier(QuietGearFocus()).help("快速设置").accessibilityLabel("快速设置")
+                .accessibilityIdentifier("window-quick-settings")
+                .popover(isPresented:$showQuickSettings,arrowEdge:.bottom) {
+                    QuickSettingsCard(vm:vm,showSources:{
+                        showQuickSettings=false
+                        vm.showSourceSettings=true
+                    })
+                }
         }.font(.system(size:12)).padding(.horizontal,Theme.margin).frame(height:32)
     }
     func matching(_ all:[Session],_ selected:Profile)->[Session] {
-        let needle=vm.search[selected, default:""].trimmingCharacters(in:.whitespacesAndNewlines)
-        return all.filter { item in
-            (needle.isEmpty || item.title.localizedCaseInsensitiveContains(needle) || item.workspace.localizedCaseInsensitiveContains(needle)) &&
-            (vm.phases[selected].map { vm.phase(item)==$0 } ?? true) &&
-            (vm.readFilters[selected].map { item.readMark == $0 } ?? true)
-        }
+        guard let phase=vm.phases[selected] else{return all}
+        return all.filter{vm.phase($0)==phase}
     }
     func toolbar(_ all:[Session],filtered:[Session],selected:Profile)->some View {
-        VStack(alignment:.leading,spacing:7) {
-            HStack(spacing:8) {
-                Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索当前实例的会话或工作区",text:Binding(get:{ vm.search[selected, default:""] },set:{ vm.search[selected]=$0 })).frame(maxWidth:240)
-                Spacer()
-                readingMenu(all,selected:selected)
-                Button("全部展开") { vm.openBuckets[selected]=Set(Bucket.allCases) }
-                Button("全部折叠") { vm.openBuckets[selected]=[] }
+        HStack(spacing:10) {
+            StatusLegend(counts:phaseCounts(all),selected:vm.phases[selected],active:!all.isEmpty,hovered:$hoveredPhase) {
+                vm.phases[selected]=$0
             }
-            HStack(spacing:10) {
-                StatusLegend(counts:phaseCounts(all),selected:vm.phases[selected],active:!all.isEmpty) {
-                    vm.phases[selected]=$0
-                }
-                Text("共 \(all.count) · 匹配 \(filtered.count)")
-                    .monospacedDigit().foregroundStyle(.secondary).fixedSize()
-            }
-        }.font(.system(size:12)).padding(.horizontal,Theme.margin).padding(.vertical,8)
-    }
-    private func readingMenu(_ all:[Session],selected:Profile)->some View {
-        let unread=all.filter{$0.readMark == .unread}.count
-        let read=all.filter{$0.readMark == .seen}.count
-        return Menu {
-            Button("全部阅读状态") {vm.readFilters[selected]=nil}
-            Button("未读 · \(unread)") {vm.readFilters[selected] = .unread}
-            Button("已读 · \(read)") {vm.readFilters[selected] = .seen}
-        } label: {
-            Label(vm.readFilters[selected].map { "仅" + $0.title } ?? "未读 \(unread)",systemImage:"envelope")
-        }.fixedSize().accessibilityIdentifier("reading-filter")
-         .help("只同步 WorkBuddy；已读仅统计已确认清除未读标记的会话")
+            Text(all.count==filtered.count ? "共 \(all.count)" : "匹配 \(filtered.count) / \(all.count)")
+                .monospacedDigit().foregroundStyle(.secondary).fixedSize()
+            Divider().frame(height:17)
+            HStack(spacing:6) {
+                Button("默认展开") {vm.restoreDefaultExpansion(in:selected)}
+                    .help("展开最近 1、3、5、12 小时，折叠其余时段")
+                    .accessibilityIdentifier("board-expand-default")
+                Button("全部展开") {vm.openBuckets[selected]=Set(Bucket.allCases)}
+                    .accessibilityIdentifier("board-expand-all")
+                Button("全部折叠") {vm.openBuckets[selected]=[]}
+                    .accessibilityIdentifier("board-collapse-all")
+            }.fixedSize()
+        }.font(.system(size:12)).padding(.horizontal,Theme.margin).padding(.vertical,6)
     }
     private func phaseCounts(_ sessions:[Session])->[RunPhase:Int] {
         sessions.reduce(into:[:]) { $0[vm.phase($1),default:0] += 1 }
@@ -1300,8 +2320,11 @@ struct DeskView: View {
         return ScrollView {
             LazyVStack(alignment:.leading,spacing:12) {
                 if accessible != true {
-                    Text(accessible == nil ? "正在读取会话…" : "当前实例的数据目录不可读。")
-                        .foregroundStyle(.secondary).padding(.vertical,10)
+                    HStack(spacing:10) {
+                        Text(accessible == nil ? "正在读取会话…" : "未找到可读取的 WorkBuddy 数据目录。")
+                            .foregroundStyle(.secondary)
+                        if accessible == false {Button("设置数据目录…"){vm.showSourceSettings=true}}
+                    }.padding(.vertical,10)
                 }
                 ForEach(Bucket.allCases,id:\.rawValue) { b in
                     section(b,items:total[b] ?? [],shown:matching[b] ?? [],selected:selected)
@@ -1345,10 +2368,9 @@ struct DeskView: View {
                                 }.frame(height:105)
                             } else {
                                 let card=entry.runs[0]
-                                Button { vm.jump(card,in:selected) } label: {
-                                    SessionCard(card:card,phase:vm.phase(card))
-                                }.buttonStyle(.plain).disabled(vm.jumpBusy)
-                                  .help("在 \(selected.label) 的 WorkBuddy 打开：\(card.title)")
+                                ActionSessionCard(card:card,phase:vm.phase(card),jumpDisabled:vm.jumpBusy,
+                                    jumpHelp:"在 \(selected.label) 的 WorkBuddy 打开：\(card.title)",
+                                    open:{vm.jump(card,in:selected)},chooseArt:{chooseIcon(card,in:selected)})
                             }
                         }
                     }
@@ -1358,12 +2380,407 @@ struct DeskView: View {
         }.frame(maxWidth:.infinity,alignment:.leading)
     }
 }
+
+@MainActor enum TaskSprite {
+    struct Manifest:Decodable {
+        struct Animation:Decodable {
+            let sheet:String
+            let frameCount:Int
+            let durationsMs:[Int]
+            let holdFrame:Int
+            let loop:Bool
+        }
+        let schemaVersion:Int
+        let states:[String:Animation]
+        let variants:[String:Animation]?
+    }
+    struct Clip {
+        let frames:[CGImage]
+        let times:[TimeInterval]
+        let hold:Int
+        let loop:Bool
+        var duration:TimeInterval { times.reduce(0,+) }
+        func frame(elapsed:TimeInterval)->Int {
+            let total=duration
+            guard total>0 else{return hold}
+            let t=max(0,elapsed)
+            if !loop && t>=total {return hold}
+            var position=loop ? t.truncatingRemainder(dividingBy:total) : t
+            for (i,seconds) in times.enumerated() {
+                if position<seconds {return i}
+                position-=seconds
+            }
+            return hold
+        }
+    }
+    private static var manifests:[String:Manifest]=[:]
+    private static var missing=Set<String>()
+    private static var cache:[String:Clip]=[:]
+    private static func root(_ id:String)->URL? {
+        guard GroupArtCatalog.validID(id),let base=Bundle.main.resourceURL else{return nil}
+        return base.appendingPathComponent(id==GroupArtAllocator.fallback ? "PixelTrial/office-person" : "PixelCharacters/characters/"+id,isDirectory:true)
+    }
+    private static func load(_ id:String,_ phase:RunPhase,completedUnread:Bool=false)->Clip? {
+        let key=id+"|"+phase.rawValue+(completedUnread ? "|unread" : "")
+        if let value=cache[key]{return value}
+        guard !missing.contains(key),let directory=root(id) else{return nil}
+        if manifests[id]==nil,let bytes=try? Data(contentsOf:directory.appendingPathComponent("manifest.json")),
+           let manifest=try? JSONDecoder().decode(Manifest.self,from:bytes),manifest.schemaVersion==1 {manifests[id]=manifest}
+        let definition=completedUnread ? manifests[id]?.variants?["completedUnread"] : manifests[id]?.states[phase.rawValue]
+        let file=completedUnread ? "completed-unread.png" : phase.rawValue+".png"
+        guard let a=definition,a.sheet==file,
+              (2...16).contains(a.frameCount),a.durationsMs.count==a.frameCount,
+              a.durationsMs.allSatisfy({(40...2000).contains($0)}),
+              (0..<a.frameCount).contains(a.holdFrame),a.loop==(phase == .running),
+              let source=CGImageSourceCreateWithURL(directory.appendingPathComponent(a.sheet) as CFURL,nil),
+              let image=CGImageSourceCreateImageAtIndex(source,0,nil),
+              image.width==44*a.frameCount,image.height==38 else{missing.insert(key);return nil}
+        let images=(0..<a.frameCount).compactMap {image.cropping(to:CGRect(x:44*$0,y:0,width:44,height:38))}
+        guard images.count==a.frameCount else{missing.insert(key);return nil}
+        let clip=Clip(frames:images,times:a.durationsMs.map{Double($0)/1000},hold:a.holdFrame,loop:a.loop)
+        if cache.count>=192,let old=cache.keys.first {cache.removeValue(forKey:old)}
+        cache[key]=clip
+        return clip
+    }
+    nonisolated static func usesCompletedUnread(_ phase:RunPhase,_ marker:ReadMark)->Bool {
+        phase == .completed && marker == .unread
+    }
+    static func clip(_ id:String,_ phase:RunPhase,completedUnread:Bool=false)->Clip? {
+        if completedUnread && phase == .completed,let variant=load(id,phase,completedUnread:true){return variant}
+        return load(id,phase) ?? (id==GroupArtAllocator.fallback ? nil : load(GroupArtAllocator.fallback,phase))
+    }
+    nonisolated static func playbackAllowed(continuous:Bool,motionEnabled:Bool,appActive:Bool,
+                                            keyWindow:Bool,windowVisible:Bool,cardVisible:Bool)->Bool {
+        motionEnabled && windowVisible && cardVisible && (continuous || (appActive && keyWindow))
+    }
+    static func hasUnreadCompletion(_ id:String)->Bool {
+        guard let a=load(id,.completed,completedUnread:true) else{return false}
+        return !a.loop && a.frames.count==4 && a.hold==3
+    }
+    static func hasAllStates(_ id:String)->Bool {
+        RunPhase.allCases.allSatisfy{load(id,$0) != nil} && hasSideRun(id) && hasUnreadCompletion(id)
+    }
+    static func hasSideRun(_ id:String)->Bool {
+        guard let clip=load(id,.running),clip.loop,clip.frames.count==4 else{return false}
+        return clip.times.allSatisfy{abs($0-0.150)<0.0001}
+    }
+    static var library:[RunPhase:Clip] {
+        Dictionary(uniqueKeysWithValues:RunPhase.allCases.compactMap {p in load(GroupArtAllocator.fallback,p).map{(p,$0)}})
+    }
+}
+
+@MainActor final class TaskSpriteClock:NSObject {
+    static let shared=TaskSpriteClock()
+    private let views=NSHashTable<TaskSpriteView>.weakObjects()
+    private var timer:Timer?
+    func synchronize(_ view:TaskSpriteView) {
+        if view.window != nil && view.wantsTicks { views.add(view) } else { views.remove(view) }
+        if !views.allObjects.isEmpty && timer==nil {
+            let clock=Timer(timeInterval:0.070,target:self,selector:#selector(tick),userInfo:nil,repeats:true)
+            clock.tolerance=0.012
+            RunLoop.main.add(clock,forMode:.common)
+            timer=clock
+        }
+        if views.allObjects.isEmpty {timer?.invalidate();timer=nil}
+    }
+    @objc private func tick() {
+        let on = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let now=ProcessInfo.processInfo.systemUptime
+        for view in views.allObjects{view.update(at:now,globallyActive:on)}
+        if views.allObjects.isEmpty {timer?.invalidate();timer=nil}
+    }
+}
+
+@MainActor final class TaskSpriteView:NSView {
+    private var phase:RunPhase?
+    private var character=GroupArtAllocator.fallback
+    private var completedUnread=false
+    private var currentClip:TaskSprite.Clip?
+    private var began:TimeInterval?
+    private var shown=0
+    private var hoverPreview=false
+    func setHoverPreview(_ enabled:Bool) {
+        guard enabled != hoverPreview else{return}
+        hoverPreview=enabled
+        guard let clip=currentClip,!clip.loop else{return}
+        if enabled && canPlay(!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,continuous:false) {
+            began=ProcessInfo.processInfo.systemUptime
+            shown=0
+        } else if !enabled {
+            began=nil
+            shown=clip.hold
+        }
+        needsDisplay=true
+        TaskSpriteClock.shared.synchronize(self)
+    }
+    var wantsTicks:Bool {
+        guard let phase,currentClip != nil else{return false}
+        return phase == .running || began != nil
+    }
+    private func canPlay(_ motionEnabled:Bool,continuous:Bool)->Bool {
+        guard motionEnabled,let window else{return false}
+        let app=NSApplication.shared
+        let windowVisible=window.isVisible && !window.isMiniaturized && !app.isHidden &&
+            window.occlusionState.contains(.visible)
+        var cardVisible=windowVisible && !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty
+        if cardVisible,let scroll=enclosingScrollView,let doc=scroll.documentView {
+            cardVisible=scroll.documentVisibleRect.intersects(doc.convert(bounds,from:self))
+        }
+        return TaskSprite.playbackAllowed(continuous:continuous,motionEnabled:motionEnabled,
+            appActive:app.isActive,keyWindow:window.isKeyWindow,windowVisible:windowVisible,cardVisible:cardVisible)
+    }
+    func configure(_ next:RunPhase,character id:String,readMark:ReadMark) {
+        let raised=TaskSprite.usesCompletedUnread(next,readMark)
+        guard phase != next || character != id || completedUnread != raised else{return}
+        let changed=phase != nil
+        phase=next
+        character=id
+        completedUnread=raised
+        currentClip=TaskSprite.clip(id,next,completedUnread:raised)
+        began=nil
+        if let clip=currentClip {
+            shown=clip.hold
+            if changed && !clip.loop && canPlay(!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,continuous:false) {
+                began=ProcessInfo.processInfo.systemUptime
+                shown=0
+            }
+        }
+        needsDisplay=true
+        TaskSpriteClock.shared.synchronize(self)
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window==nil {began=nil;if let clip=currentClip{shown=clip.hold};needsDisplay=true}
+        TaskSpriteClock.shared.synchronize(self)
+    }
+    func update(at now:TimeInterval,globallyActive:Bool) {
+        guard phase != nil,let clip=currentClip else{return}
+        let next:Int
+        if canPlay(globallyActive,continuous:clip.loop) {
+            if clip.loop && began==nil {began=now}
+            if let began {
+                let elapsed=max(0,now-began)
+                next=clip.frame(elapsed:elapsed)
+                if !clip.loop && elapsed>=clip.duration {self.began=nil;TaskSpriteClock.shared.synchronize(self)}
+            } else {next=clip.hold}
+        } else {
+            began=nil
+            next=clip.hold
+            if !clip.loop {TaskSpriteClock.shared.synchronize(self)}
+        }
+        if shown != next {shown=next;needsDisplay=true}
+    }
+    override func hitTest(_ point:NSPoint)->NSView? {nil}
+    override func draw(_ dirtyRect:NSRect) {
+        guard let clip=currentClip,clip.frames.indices.contains(shown),
+              let context=NSGraphicsContext.current?.cgContext else{return}
+        context.interpolationQuality = .none
+        context.draw(clip.frames[shown],in:bounds)
+    }
+}
+
+struct TaskSpriteBadge:NSViewRepresentable {
+    let phase:RunPhase
+    let character:String
+    let readMark:ReadMark
+    var hoverPreview=false
+    func makeNSView(context:Context)->TaskSpriteView {
+        let view=TaskSpriteView()
+        view.configure(phase,character:character,readMark:readMark)
+        return view
+    }
+    func updateNSView(_ view:TaskSpriteView,context:Context) {
+        view.configure(phase,character:character,readMark:readMark)
+        view.setHoverPreview(hoverPreview)
+    }
+}
+
+
+struct ArtAnchor:PreferenceKey {
+    static var defaultValue:Anchor<CGRect>?=nil
+    static func reduce(value:inout Anchor<CGRect>?,nextValue:()->Anchor<CGRect>?) {value=nextValue() ?? value}
+}
+@MainActor final class ArtClickDispatcher {
+    private var pending:Task<Void,Never>?
+    var single:(()->Void)?
+    var double:(()->Void)?
+    func receive(_ count:Int,interval:TimeInterval) {
+        if count==2 {
+            cancel()
+            double?()
+        } else if count==1 {
+            cancel()
+            pending=Task { [weak self] in
+                do {try await Task.sleep(nanoseconds:UInt64(max(0,interval)*1_000_000_000))}
+                catch {return}
+                guard let self,!Task.isCancelled else{return}
+                self.pending=nil
+                self.single?()
+            }
+        }
+    }
+    func cancel(){pending?.cancel();pending=nil}
+}
+@MainActor final class ArtClickTarget:NSView {
+    let dispatcher=ArtClickDispatcher()
+    override var acceptsFirstResponder:Bool {true}
+    override func mouseDown(with event:NSEvent) {
+        dispatcher.receive(event.clickCount,interval:NSEvent.doubleClickInterval+0.03)
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window==nil {dispatcher.cancel()}
+    }
+    override func keyDown(with event:NSEvent) {
+        if [36,49,76].contains(Int(event.keyCode)) {dispatcher.cancel();dispatcher.double?()}
+        else {super.keyDown(with:event)}
+    }
+    override func accessibilityPerformPress()->Bool {
+        dispatcher.cancel()
+        dispatcher.double?()
+        return dispatcher.double != nil
+    }
+}
+struct ArtClickArea:NSViewRepresentable {
+    let open:()->Void
+    let activate:()->Void
+    func makeNSView(context:Context)->ArtClickTarget {
+        let hit=ArtClickTarget()
+        hit.setAccessibilityElement(true)
+        hit.setAccessibilityRole(.button)
+        hit.setAccessibilityLabel("更换角色")
+        hit.setAccessibilityIdentifier("choose-session-art")
+        hit.setAccessibilityHelp("悬停预览；单击打开 WorkBuddy，双击更换角色")
+        updateNSView(hit,context:context)
+        return hit
+    }
+    func updateNSView(_ view:ArtClickTarget,context:Context) {
+        view.dispatcher.single=open
+        view.dispatcher.double=activate
+    }
+}
+struct ArtSpriteButton:View {
+    let card:Session
+    let phase:RunPhase
+    let open:()->Void
+    let choose:()->Void
+    @State private var hovered=false
+    var body:some View {
+        TaskSpriteBadge(phase:phase,character:card.artID,readMark:card.readMark,hoverPreview:hovered)
+            .frame(width:44,height:38)
+            .background(hovered ? Color.primary.opacity(0.08) : .clear,in:RoundedRectangle(cornerRadius:6))
+            .overlay {ArtClickArea(open:open,activate:choose)}
+            .onHover{hovered=$0}
+            .help("单击打开 WorkBuddy，双击更换角色")
+    }
+}
+struct ActionSessionCard:View {
+    let card:Session
+    let phase:RunPhase
+    var wide=false
+    var jumpDisabled=false
+    let jumpHelp:String
+    let open:()->Void
+    var chooseArt:(()->Void)?=nil
+    var body:some View {
+        Button(action:open) {
+            SessionCard(card:card,phase:phase,wide:wide,reserveArt:chooseArt != nil)
+        }.buttonStyle(.plain).disabled(jumpDisabled).help(jumpHelp)
+            .overlayPreferenceValue(ArtAnchor.self) { anchor in
+                if let anchor,let chooseArt {
+                    GeometryReader { proxy in
+                        let frame=proxy[anchor]
+                        ArtSpriteButton(card:card,phase:phase,open:{if !jumpDisabled {open()}},choose:chooseArt)
+                            .position(x:frame.midX,y:frame.midY)
+                    }
+                }
+            }
+    }
+}
+struct GroupArtPicker:View {
+    let choice:ArtChoice
+    let apply:(String)->Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected:String=""
+    @State private var search=""
+    @State private var category="全部"
+    var body:some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("选择会话角色").font(.title3.bold())
+            Text(choice.group == nil ? "这条会话未分组，只更新它自己的角色。" : "选定后，同一分组的会话会同步换角色，各自保留状态动作。")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Picker("类别",selection:$category) {
+                    ForEach(["全部"]+GroupArtCatalog.order,id:\.self) {Text($0).tag($0)}
+                }.pickerStyle(.segmented).labelsHidden()
+                TextField("按名称搜索",text:$search).frame(width:125)
+            }
+            ScrollView {
+                let needle=search.trimmingCharacters(in:.whitespacesAndNewlines)
+                let options=GroupArtCatalog.entries.filter {
+                    (category=="全部" || $0.category==category) && $0.matches(needle)
+                }
+                if options.isEmpty {Text("没有匹配的角色").foregroundStyle(.secondary).padding(24)}
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:7),count:6),spacing:7) {
+                    ForEach(options) { entry in
+                        Button {selected=entry.id} label:{
+                            VStack(spacing:2) {
+                                TaskSpriteBadge(phase:.completed,character:entry.id,readMark:.seen)
+                                    .frame(width:44,height:38).allowsHitTesting(false)
+                                Text(entry.displayName).font(.caption).lineLimit(1)
+                            }.frame(maxWidth:.infinity).padding(.vertical,5).contentShape(Rectangle())
+                            .background((selected==entry.id ? Color.accentColor : Color.primary).opacity(selected==entry.id ? 0.15 : 0.05),
+                                        in:RoundedRectangle(cornerRadius:7))
+                        }.buttonStyle(.plain)
+                         .accessibilityIdentifier("art-option-"+entry.id)
+                    }
+                }
+            }.frame(height:264)
+            HStack {
+                Spacer()
+                Button("取消"){dismiss()}.keyboardShortcut(.cancelAction)
+                Button("应用图标"){apply(selected)}.keyboardShortcut(.defaultAction)
+            }
+        }.padding(19).frame(width:550).onAppear{selected=choice.current}
+    }
+}
+
+@MainActor enum BoardTimestamp {
+    private static func formatter(_ format:String)->DateFormatter {
+        let f=DateFormatter()
+        f.locale=Locale(identifier:"en_US_POSIX")
+        f.calendar=Calendar(identifier:.gregorian)
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat=format
+        return f
+    }
+    private static let timeOnly=formatter("HH:mm")
+    private static let monthAndTime=formatter("MM/dd HH:mm")
+    private static let exactTime=formatter("yyyy年M月d日 HH:mm:ss")
+    static func short(_ date:Date,now:Date=Date())->String {
+        let pattern=Calendar.autoupdatingCurrent.isDate(date,inSameDayAs:now) ? timeOnly : monthAndTime
+        return pattern.string(from:date)
+    }
+    static func exact(_ date:Date)->String {exactTime.string(from:date)}
+}
+
+struct BoardTimestampText:View {
+    let date:Date
+    var prefix=""
+    var body:some View {
+        Text(prefix+BoardTimestamp.short(date)).monospacedDigit().fixedSize()
+            .help(BoardTimestamp.exact(date))
+            .accessibilityLabel(prefix+BoardTimestamp.exact(date))
+    }
+}
+
 struct SessionCard: View {
     @Environment(\.colorScheme) private var scheme
     @State private var hovering=false
     let card:Session
     let phase:RunPhase
     var wide:Bool=false
+    var reserveArt=false
     private var emphasis:RunPhase.ColorEmphasis? {phase.emphasis(scheme)}
     private var statusLabel:some View {
         let ink=emphasis.map {Theme.hex($0.ink)} ?? phase.tint(scheme)
@@ -1381,18 +2798,29 @@ struct SessionCard: View {
         VStack(alignment:.leading,spacing:5) {
             HStack(spacing:5) {
                 statusLabel
+                if card.historicalStatus {
+                    Text("历史状态").font(.system(size:9)).foregroundStyle(.secondary)
+                        .help("来自 WorkBuddy 保存的历史会话状态")
+                }
                 Spacer()
                 if card.readMark != .unverified { ReadPill(mark:card.readMark) }
                 Image(systemName:"arrow.up.right.square").foregroundStyle(.secondary)
             }.font(.system(size:11,weight:.medium))
-            Text(card.title).font(.system(size:13,weight:.semibold))
-                .lineLimit(2).help(card.title)
+            HStack(alignment:.center,spacing:6) {
+                Text(card.title).font(.system(size:13,weight:.semibold))
+                    .lineLimit(2).help(card.title).frame(maxWidth:.infinity,alignment:.leading)
+                Group {
+                    if reserveArt {Color.clear}
+                    else {TaskSpriteBadge(phase:phase,character:card.artID,readMark:card.readMark)}
+                }.frame(width:44,height:38).allowsHitTesting(false).accessibilityHidden(true)
+                 .anchorPreference(key:ArtAnchor.self,value:.bounds){ reserveArt ? $0 : nil }
+            }
             Spacer(minLength:0)
             HStack(spacing:5) {
                 Image(systemName:"folder")
                 Text(card.workspace).lineLimit(1).help(card.workspace)
                 Spacer(minLength:5)
-                Text(card.boardTime.formatted(date:.abbreviated,time:.shortened)).monospacedDigit()
+                BoardTimestampText(date:card.boardTime)
             }.font(.system(size:11)).foregroundStyle(.secondary)
         }.padding(11)
         .frame(maxWidth:wide ? .infinity : Theme.cardMax).frame(height:105)
@@ -1400,19 +2828,84 @@ struct SessionCard: View {
         .background(.clear)
         .overlay { RoundedRectangle(cornerRadius:7).fill(phase.color.opacity(hovering ? 0.065 : 0.04)).allowsHitTesting(false) }
         .overlay {
-            RoundedRectangle(cornerRadius:7).strokeBorder(emphasis.map {Theme.hex($0.border)} ?? phase.tint(scheme).opacity(0.65),
+            RoundedRectangle(cornerRadius:7).strokeBorder(
+                emphasis.map{Theme.hex($0.border).opacity(phase == .completed ? 0.58 : 1)}
+                    ?? phase.tint(scheme).opacity(0.65),
                 style:StrokeStyle(lineWidth:1,dash:phase == .unknown ? [5,3] : []))
                 .allowsHitTesting(false)
         }
         .onHover { hovering=$0 }
     }
 }
+@MainActor final class StatusMenuController:NSObject,NSMenuDelegate {
+    let menu=NSMenu(title:"BuddyDesk")
+    let themeMenu=NSMenu(title:"主题")
+    let scheduleItem=NSMenuItem(title:"显示定时任务会话",action:nil,keyEquivalent:"")
+    private let vm:DeskModel
+    private let showBoard:()->Void
+    private let quitApp:()->Void
+
+    init(vm:DeskModel,showBoard:@escaping ()->Void,quitApp:@escaping ()->Void) {
+        self.vm=vm
+        self.showBoard=showBoard
+        self.quitApp=quitApp
+        super.init()
+        menu.autoenablesItems=false
+        themeMenu.autoenablesItems=false
+        menu.delegate=self
+        themeMenu.delegate=self
+        func add(_ title:String,_ selector:Selector)->NSMenuItem {
+            let item=NSMenuItem(title:title,action:selector,keyEquivalent:"")
+            item.target=self
+            menu.addItem(item)
+            return item
+        }
+        _=add("打开 BuddyDesk",#selector(revealBoard(_:)))
+        menu.addItem(.separator())
+        scheduleItem.target=self
+        scheduleItem.action=#selector(toggleSchedules(_:))
+        menu.addItem(scheduleItem)
+        let theme=NSMenuItem(title:"主题",action:nil,keyEquivalent:"")
+        menu.addItem(theme)
+        theme.submenu=themeMenu
+        for (index,shade) in Shade.allCases.enumerated() {
+            let item=NSMenuItem(title:shade.title,action:#selector(changeTheme(_:)),keyEquivalent:"")
+            item.target=self
+            item.tag=index
+            themeMenu.addItem(item)
+        }
+        menu.addItem(.separator())
+        _=add("退出 BuddyDesk",#selector(quit(_:)))
+        syncCheckmarks()
+    }
+    func menuWillOpen(_ menu:NSMenu) {syncCheckmarks()}
+    private func syncCheckmarks() {
+        scheduleItem.state=vm.showScheduled ? .on : .off
+        for (index,item) in themeMenu.items.enumerated() {
+            item.state=Shade.allCases[index]==vm.shade ? .on : .off
+        }
+    }
+    @objc private func revealBoard(_ sender:NSMenuItem) {showBoard()}
+    @objc private func toggleSchedules(_ sender:NSMenuItem) {
+        vm.setShowScheduled(!vm.showScheduled)
+        syncCheckmarks()
+    }
+    @objc private func changeTheme(_ sender:NSMenuItem) {
+        guard Shade.allCases.indices.contains(sender.tag) else{return}
+        vm.setShade(Shade.allCases[sender.tag])
+        syncCheckmarks()
+    }
+    @objc private func quit(_ sender:NSMenuItem) {quitApp()}
+}
+
 @MainActor final class DeskDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow?
     var menuItem: NSStatusItem?
     var board: DeskModel?
+    private var statusMenu:StatusMenuController?
     func applicationDidFinishLaunching(_ notification: Notification) {
         let vm = DeskModel(home: FileManager.default.homeDirectoryForCurrentUser)
+        if let icon=BuddyAppIcon.image(size:128) {NSApplication.shared.applicationIconImage=icon}
         board = vm
         let created = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 680),
             styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
@@ -1421,27 +2914,46 @@ struct SessionCard: View {
         created.isReleasedWhenClosed = false
         created.center()
         window = created
-        let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.title = "Buddy"
-        let menu = NSMenu()
-        for (i, p) in Profile.supported.enumerated() {
-            let item = NSMenuItem(title: "打开 \(p.label)", action: #selector(showProfile(_:)), keyEquivalent: "")
-            item.tag = i
-            item.target = self
-            menu.addItem(item)
+        installAppMenu()
+        let status=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
+        if let button=status.button {
+            button.image=BuddyAppIcon.menuGlyph()
+            button.imagePosition = .imageOnly
+            button.toolTip="BuddyDesk 菜单"
+            button.setAccessibilityLabel("BuddyDesk 菜单")
+            button.setAccessibilityIdentifier("menubar-quick-settings")
         }
-        menu.addItem(.separator())
-        let quit = NSMenuItem(title: "退出 BuddyDesk", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
-        quit.target = NSApplication.shared
-        menu.addItem(quit)
-        status.menu = menu
-        menuItem = status
+        let controls=StatusMenuController(vm:vm,showBoard:{ [weak self] in self?.show() },
+            quitApp:{NSApplication.shared.terminate(nil)})
+        statusMenu=controls
+        status.menu=controls.menu
+        menuItem=status
         show()
     }
-    @objc func showProfile(_ sender: NSMenuItem) {
-        guard Profile.supported.indices.contains(sender.tag) else { return }
-        board?.choose(Profile.supported[sender.tag])
+    func installAppMenu() {
+        let app=NSApplication.shared
+        let bar=app.mainMenu ?? NSMenu(title:"主菜单")
+        let appItem=bar.items.first ?? NSMenuItem(title:"BuddyDesk",action:nil,keyEquivalent:"")
+        if !bar.items.contains(where:{$0===appItem}) {bar.addItem(appItem)}
+        let section=appItem.submenu ?? NSMenu(title:"BuddyDesk")
+        appItem.submenu=section
+        let settings=NSMenuItem(title:"设置…",action:#selector(showPreferences(_:)),keyEquivalent:",")
+        settings.keyEquivalentModifierMask = [.command]
+        settings.target=self
+        if section.items.isEmpty {
+            section.addItem(withTitle:"关于 BuddyDesk",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
+            section.addItem(.separator())
+            section.addItem(settings)
+            section.addItem(.separator())
+            section.addItem(withTitle:"退出 BuddyDesk",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        } else {
+            section.insertItem(settings,at:min(2,section.items.count))
+        }
+        app.mainMenu=bar
+    }
+    @objc func showPreferences(_ sender:NSMenuItem) {
         show()
+        board?.showSourceSettings=true
     }
     func show() {
         window?.makeKeyAndOrderFront(nil)
@@ -1456,13 +2968,136 @@ func check(_ value: @autoclosure () -> Bool, _ name: String) {
     if !value() { fputs("FAIL: \(name)\n", stderr); exit(1) }
     print("PASS: \(name)")
 }
-if CommandLine.arguments.contains("--self-test") {
+if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 < CommandLine.arguments.count {
+    let instance=CommandLine.arguments[flag+1]
+    let sessionID=CommandLine.arguments[flag+2]
+    guard let profile=Profile.supported.first(where:{$0.id==instance}), UUID(uuidString:sessionID) != nil else { fatalError("invalid local fixture selector") }
+    let snapshot=History.snapshot(for:profile,at:FileManager.default.homeDirectoryForCurrentUser)
+    let state=snapshot.sessions.first(where:{$0.id==sessionID})?.status
+    print("LOCAL_FIXTURE_PHASE",state?.rawValue ?? "not_found")
+    check(state?.rawValue == CommandLine.arguments[flag+3],"real local session matches expected phase")
+} else if CommandLine.arguments.contains("--self-test") {
+    MainActor.assumeIsolated {
+        check(TaskSprite.library.count==7,"bundled office-person has 7 valid sprites")
+        let all=GroupArtCatalog.entries.map(\.id)
+        check(all.count==144 && Set(all).count==144 && all.allSatisfy{TaskSprite.hasAllStates($0)},
+            "144 roles load seven exact animations and straight-palm completed-unread clips")
+        check(TaskSprite.playbackAllowed(continuous:true,motionEnabled:true,appActive:false,keyWindow:false,windowVisible:true,cardVisible:true),
+            "visible running animation continues beside a different active app")
+        check(!TaskSprite.playbackAllowed(continuous:true,motionEnabled:true,appActive:false,keyWindow:false,windowVisible:false,cardVisible:true) &&
+              !TaskSprite.playbackAllowed(continuous:true,motionEnabled:true,appActive:true,keyWindow:true,windowVisible:true,cardVisible:false) &&
+              !TaskSprite.playbackAllowed(continuous:true,motionEnabled:false,appActive:true,keyWindow:true,windowVisible:true,cardVisible:true),
+            "covered window, offscreen card, and reduced motion stop continuous animation")
+        check(!TaskSprite.playbackAllowed(continuous:false,motionEnabled:true,appActive:false,keyWindow:false,windowVisible:true,cardVisible:true),
+            "visible background never replays one-shot animations")
+        check(TaskSprite.usesCompletedUnread(.completed,.unread) && !TaskSprite.usesCompletedUnread(.completed,.seen) &&
+            !TaskSprite.usesCompletedUnread(.completed,.unverified) && !TaskSprite.usesCompletedUnread(.waiting,.unread) &&
+            !TaskSprite.usesCompletedUnread(.running,.unread),"only verified unread completion uses the raised palm")
+        check(TaskSprite.library.filter{$0.value.loop}.map(\.key)==[.running],"only running sprite loops")
+        if let run=TaskSprite.library[.running],let done=TaskSprite.library[.completed] {
+            check(run.frame(elapsed:0)==0 && run.frame(elapsed:run.duration*3+0.01)==0,"running sprite wraps")
+            check(done.frame(elapsed:0)==0 && done.frame(elapsed:done.duration+20)==done.hold,"completion holds after one play")
+        }
+
+    }
     check(RunPhase.allCases.filter{$0.emphasis(.light) != nil} == [.completed,.waiting] &&
           RunPhase.allCases.filter{$0.emphasis(.dark) != nil} == [.completed,.waiting],
           "only Completed and Waiting are restyled")
     check(RunPhase.completed.emphasis(.light)?.fill==0xDCEFE3 && RunPhase.waiting.emphasis(.light)?.fill==0xF7E4C1 &&
           RunPhase.completed.emphasis(.dark)?.fill==0x224736 && RunPhase.waiting.emphasis(.dark)?.fill==0x513818,
           "same four background colors as approved demo")
+    MainActor.assumeIsolated {
+        let model=DeskModel(home:FileManager.default.temporaryDirectory,defaults:nil)
+        var didOpen=false, didQuit=false
+        let controller=StatusMenuController(vm:model,showBoard:{didOpen=true},quitApp:{didQuit=true})
+        let app=NSApplication.shared
+        func dispatch(_ item:NSMenuItem) {
+            guard let action=item.action else {fatalError("missing menu action")}
+            check(app.sendAction(action,to:item.target,from:item),"AppKit dispatches "+item.title)
+        }
+        let rows=controller.menu.items.filter{!$0.isSeparatorItem}
+        check(rows.map(\.title)==["打开 BuddyDesk","显示定时任务会话","主题","退出 BuddyDesk"],
+              "native status menu keeps four concise rows")
+        check(rows[2].submenu===controller.themeMenu && controller.scheduleItem.state == .on,
+              "native menu shows the shared setting and theme submenu")
+        dispatch(rows[0])
+        check(didOpen,"native menu opens BuddyDesk directly")
+        dispatch(controller.scheduleItem)
+        check(!model.showScheduled && controller.scheduleItem.state == .off,"native menu action toggles the board preference")
+        model.setShowScheduled(true)
+        controller.menuWillOpen(controller.menu)
+        check(controller.scheduleItem.state == .on,"menu reopening reflects changes from the window gear")
+        dispatch(controller.themeMenu.items[2])
+        check(model.shade == .dark && controller.themeMenu.items[2].state == .on && controller.themeMenu.items[0].state == .off,
+              "native theme choice changes shared state and the selected checkmark")
+        dispatch(rows[3])
+        check(didQuit,"native menu keeps the quit command")
+        guard let bytes=BuddyAppIcon.image(size:64)?.tiffRepresentation,let bitmap=NSBitmapImageRep(data:bytes) else {
+            fatalError("cannot rasterize rounded app icon")
+        }
+        let gridWidth=bitmap.pixelsWide,gridHeight=bitmap.pixelsHigh
+        let corners=[(0,0),(0,gridHeight-1),(gridWidth-1,0),(gridWidth-1,gridHeight-1)]
+        check(corners.allSatisfy{(bitmap.colorAt(x:$0.0,y:$0.1)?.alphaComponent ?? 1)<0.08} &&
+            (bitmap.colorAt(x:gridWidth/2,y:gridHeight/2)?.alphaComponent ?? 0)>0.9,
+            "rounded app icon keeps a solid center and transparent corners")
+    }
+    let categoryCounts=Dictionary(grouping:GroupArtCatalog.entries,by:\.category).mapValues(\.count)
+    check(categoryCounts==["人物":36,"动物":36,"水果":36,"食物":36],"picker offers exactly 36 roles per category")
+    let starPuns=GroupArtCatalog.entries.filter{$0.aliases?.isEmpty==false}
+    check(starPuns.count==18 && starPuns.allSatisfy{$0.category=="人物" && $0.id.hasPrefix("hero-")} &&
+        starPuns.first(where:{$0.matches("周杰伦")})?.displayName=="周杰轮" &&
+        starPuns.first(where:{$0.matches("橙龙")})?.aliases==["成龙"],
+        "18 replacement roles keep IDs and can be found by star or pun names")
+    let aFeed=NativeGroups.Membership(groups:["a":"space:test","other":"space:other"],knownIDs:["a","other","personal"])
+    let bFeed=NativeGroups.Membership(groups:["b":"space:test"],knownIDs:["b"])
+    var choices=GroupArtAllocator()
+    choices.reconcile(["A":aFeed,"B":bFeed],pools:GroupArtCatalog.pools)
+    let unrelated=choices.art(profile:"A",session:"other")
+    check(choices.pick("office-person",group:"space:test",profile:"A",session:"a",allowed:GroupArtCatalog.selectableIDs),"existing default role can be chosen manually")
+    check(choices.art(profile:"A",session:"a")=="office-person" && choices.art(profile:"B",session:"b")=="office-person" &&
+        choices.art(profile:"A",session:"other")==unrelated,"manual role propagates across exact group and only that group")
+    check(choices.pick("cat",group:nil,profile:"A",session:"personal",allowed:GroupArtCatalog.selectableIDs),"unassigned conversation can have its own selection")
+    choices=try JSONDecoder().decode(GroupArtAllocator.self,from:JSONEncoder().encode(choices))
+    choices.reconcile(["A":aFeed,"B":bFeed],pools:GroupArtCatalog.pools)
+    check(choices.art(profile:"B",session:"b")=="office-person" && choices.art(profile:"A",session:"personal")=="cat","manual selections survive restart and reconciliation")
+    let oldData=Data("{\"byProfile\":{},\"artworkByGroup\":{}}".utf8)
+    check((try? JSONDecoder().decode(GroupArtAllocator.self,from:oldData)) != nil,"existing installations keep their previous mappings")
+    let movedFeed=NativeGroups.Membership(groups:["a":"space:other","other":"space:other"],knownIDs:aFeed.knownIDs)
+    choices.reconcile(["A":movedFeed],pools:GroupArtCatalog.pools)
+    check(choices.art(profile:"A",session:"a")==unrelated && choices.art(profile:"B",session:"b")=="office-person","moved session follows only its destination group")
+    let top=InstancePhaseTotals([.running,.completed,.completed,.waiting,.failed,.unknown])
+    check(top[.running]==1 && top[.completed]==2 && top[.waiting]==1,"instance header counts each requested phase independently")
+    MainActor.assumeIsolated {
+        check(SettingsKeyboardState.updated(false,type:.keyDown,key:48) &&
+              !SettingsKeyboardState.updated(true,type:.leftMouseDown,key:0) &&
+              !SettingsKeyboardState.updated(false,type:.keyDown,key:0),"neutral gear highlight is reserved for keyboard navigation")
+        let checkCalendar=Calendar.autoupdatingCurrent
+        let day=checkCalendar.date(from:DateComponents(year:2026,month:12,day:9,hour:21,minute:15,second:8))!
+        let yesterday=checkCalendar.date(byAdding:.day,value:-1,to:day)!
+        check(BoardTimestamp.short(day,now:day)=="21:15" &&
+            BoardTimestamp.short(yesterday,now:day)=="12/08 21:15" &&
+            BoardTimestamp.exact(day)=="2026年12月9日 21:15:08","card times are compact with full time preserved for help")
+        let full=StatusScrollEdges(content:CGRect(x:0,y:0,width:620,height:25),viewport:640)
+        let clipped=StatusScrollEdges(content:CGRect(x:0,y:0,width:780,height:25),viewport:640)
+        let end=StatusScrollEdges(content:CGRect(x:-140,y:0,width:780,height:25),viewport:640)
+        check(!full.leading && !full.trailing && !clipped.leading && clipped.trailing &&
+            end.leading && !end.trailing,"scroll fade only appears at clipped status-strip edges")
+        let preview=DeskModel(home:FileManager.default.temporaryDirectory,defaults:nil)
+        let p=Profile.supported[0],other=Profile.supported[1]
+        preview.openBuckets[p]=[]
+        preview.openBuckets[other]=[.older]
+        preview.restoreDefaultExpansion(in:p)
+        check(preview.openBuckets[p]==[.lastHour,.oneToThree,.threeToFive,.fiveToTwelve] &&
+              preview.openBuckets[other]==[.older],"default expansion restores only the current instance's four recent buckets")
+        let glyph=BuddyAppIcon.menuGlyph()
+        check(glyph.isTemplate && glyph.size.width==17 && !((BuddyAppIcon.image(size:18)?.isTemplate) ?? true),
+              "menu uses a monochrome system template while the window icon stays full-color")
+        let delegate=DeskDelegate()
+        delegate.installAppMenu()
+        let item=NSApplication.shared.mainMenu?.items.first?.submenu?.items.first{$0.title=="设置…"}
+        check(item?.keyEquivalent=="," && item?.keyEquivalentModifierMask == [.command] &&
+              item?.target===delegate,"application menu declares the standard Command-comma settings shortcut")
+    }
     let now = Date(timeIntervalSince1970: 1_800_000_000)
     check(Bucket.of(now.addingTimeInterval(-3599), now: now) == .lastHour && Bucket.of(now.addingTimeInterval(-3600), now: now) == .oneToThree, "left-closed time windows")
     check(Bucket.of(now.addingTimeInterval(-72*3600), now: now) == .older, "72-hour boundary")
@@ -1480,6 +3115,43 @@ if CommandLine.arguments.contains("--self-test") {
     check(z.1=="首条任务" && z.4.title=="真实标题", "input_text and authoritative ai-title")
     check(z.4.status == .completed,"confirmed terminal linked by request ID")
     let t2=Data("{\"type\":\"message\",\"role\":\"user\",\"sessionId\":\"p\",\"timestamp\":1800000000003,\"providerData\":{\"conversationRequestId\":\"r2\"},\"content\":[{\"type\":\"input_text\",\"text\":\"新任务\"}]}\n".utf8)
+
+    let small=["动物":["cat","fox"],"水果":[String](),"食物":[String]()]
+    var art=GroupArtAllocator()
+    let first=NativeGroups.Membership(groups:["a":"space:a","b":"space:a","c":"space:b","d":"space:c"],knownIDs:["a","b","c","d"])
+    let across=NativeGroups.Membership(groups:["a":"space:b","x":"space:a"],knownIDs:["a","x"])
+    art.reconcile(["A":first,"B":across],pools:small)
+    check(art.art(profile:"A",session:"a")=="cat" && art.art(profile:"A",session:"b")=="cat","one exact icon for every session in a group")
+    check(art.art(profile:"B",session:"x")=="cat" && art.art(profile:"B",session:"a")=="fox","same group shares exact icon across profiles; session identity stays scoped")
+    check(art.art(profile:"A",session:"c")=="fox" && art.art(profile:"A",session:"d")=="cat","use different icons across groups until exhausted; repeat least-used")
+    let stable=art
+    art.reconcile(["B":across,"A":first],pools:small)
+    check(art==stable,"refresh or profile order preserves group assignment")
+    let reload=try JSONDecoder().decode(GroupArtAllocator.self,from:JSONEncoder().encode(art))
+    check(reload==art,"group mapping survives restart")
+    var moved=first
+    moved.groups["a"]="space:b"
+    art.reconcile(["A":moved],pools:small)
+    check(art.art(profile:"A",session:"a")=="fox" && art.art(profile:"A",session:"b")=="cat" && art.art(profile:"B",session:"x")=="cat","group move adopts destination icon only for the moved session")
+    moved.groups.removeValue(forKey:"b")
+    art.reconcile(["A":moved],pools:small)
+    check(art.art(profile:"A",session:"b")==GroupArtAllocator.fallback,"confirmed ungrouped falls back to trial avatar")
+
+    let notices = [
+        #"{"conversationRequestId":"notice","isMeta":true,"__codebuddyInteractionType":"notification","backgroundTaskNotification":true}"#,
+        #"{"conversationRequestId":"notice","isMeta":true}"#,
+        #"{"conversationRequestId":"notice","__codebuddyInteractionType":"notification"}"#,
+        #"{"conversationRequestId":"notice","startsNewUserRequest":false}"#
+    ]
+    for provider in notices {
+        let notice = Data((#"{"type":"message","role":"user","sessionId":"p","timestamp":1800000000008,"providerData":"# + provider + "}\n").utf8)
+        check(History.scanLines(t1 + notice,expectedFileID:"p").4.status == .completed,"background notice does not replace completed turn")
+        var twoWindows=z.4
+        twoWindows.merge(History.scanLines(notice,expectedFileID:"p").4)
+        check(twoWindows.status == .completed && twoWindows.requestIDs == ["r1"],"notice in separate scan window keeps real request identity")
+        twoWindows.merge(History.scanLines(t2,expectedFileID:"p").4)
+        check(twoWindows.status == .unknown && twoWindows.requestIDs == ["r2"],"genuine next turn replaces prior completion")
+    }
     var combined=z.4
     combined.merge(History.scanLines(t2,expectedFileID:"p").4)
     check(combined.status == .unknown,"old terminal cannot mark next turn complete")
@@ -1533,7 +3205,45 @@ if CommandLine.arguments.contains("--self-test") {
     let wb=URL(fileURLWithPath:dbURL.path+"-wal")
     check(!FileManager.default.fileExists(atPath:wb.path),"SQLite reader did not create WAL")
     try Data([1]).write(to:wb)
-    check(Schedules.load(dbURL,sessionIDs:realIDs)==nil,"active WAL rejected instead of reading incomplete data")
+    check(Schedules.load(dbURL,sessionIDs:realIDs)==nil,"active WAL without its coordinator is rejected")
+    try FileManager.default.removeItem(at:wb)
+    db=nil
+    check(sqlite3_open(dbURL.path,&db)==SQLITE_OK,"open schedule writer fixture")
+    check(sqlite3_exec(db,"PRAGMA journal_mode=WAL; INSERT INTO automation_runs VALUES('job','{\"sessionId\":\"wal-run\"}',1800000001000);",nil,nil,nil)==SQLITE_OK,
+          "commit a schedule association only in WAL")
+    check(Schedules.load(dbURL,sessionIDs:["wal-run"])?["wal-run"]?.id=="job","recognize new scheduled session without checkpoint")
+    sqlite3_close(db)
+
+    MainActor.assumeIsolated {
+        let domain="BuddyDesk.SettingsTest."+UUID().uuidString
+        let prefs=UserDefaults(suiteName:domain)!
+        defer {prefs.removePersistentDomain(forName:domain)}
+        let setup=DeskModel(home:folder,defaults:prefs)
+        var normal=Session(id:"normal",workspace:"Fixture",title:"Normal",time:now)
+        normal.readMark = .unread
+        var scheduled=sample
+        scheduled[0].readMark = .unread
+        let mixed=scheduled+[normal]
+        check(setup.showScheduled && setup.visibleSessions(mixed).count==5,"scheduled sessions are shown by default")
+        setup.setShowScheduled(false)
+        for profile in Profile.supported {
+            setup.choose(profile)
+            check(setup.visibleSessions(mixed).map(\.id)==["normal"],"hide scheduled singles and stacks in instance "+profile.id)
+        }
+        check(mixed.filter{$0.readMark == .unread}.count==2 && setup.visibleSessions(mixed).count==1,"display does not mutate WorkBuddy read evidence or unread totals")
+        check(setup.countScheduledUnread && setup.unreadTotal(mixed)==2,"unread total includes scheduled by default even when their cards are hidden")
+        setup.setCountScheduledUnread(false)
+        check(setup.unreadTotal(mixed)==1 && mixed.filter{$0.readMark == .unread}.count==2,"unread switch excludes scheduled without changing any native read marks")
+        check(!DeskModel(home:folder,defaults:prefs).countScheduledUnread,"unread counting choice persists independently")
+        check(BurstSelection(entry:merged[0],origin:.zero,profile:setup.profile,bucket:.lastHour).retaining(setup.visibleSessions(mixed))==nil,
+              "a currently open scheduled stack disappears when hidden")
+        setup.setShade(.dark)
+        let reopened=DeskModel(home:folder,defaults:prefs)
+        check(!reopened.showScheduled && reopened.shade == .dark,"schedule and theme preferences survive reopening")
+        reopened.setShowScheduled(true)
+        check(BoardEntry.inBucket(reopened.visibleSessions(mixed)).first?.runs.count==2,"show restores the exact original stack")
+        check(BuddyAppIcon.image(size:17)?.size.width==17 && BuddyAppIcon.image(size:18)?.isTemplate==false,"both native surfaces load the real bundled icon")
+    }
 
 
     let liveTime=Date()
@@ -1555,6 +3265,23 @@ if CommandLine.arguments.contains("--self-test") {
     check(WorkingRows.resolve(.unknown,turn:turn,activity:currentWork,row:liveTime.addingTimeInterval(-45),available:true,previous:nil,now:observedAt).0 == .unknown,"do not reuse old working row")
     check(WorkingRows.resolve(.unknown,turn:turn,activity:nil,row:liveTime.addingTimeInterval(-12.35),available:true,previous:nil,now:observedAt).0 == .unknown,"early row without matching WorkBuddy activity stays unknown")
     check(WorkingRows.resolve(.unknown,turn:turn,activity:currentWork,row:liveTime,available:true,previous:nil,now:observedAt.addingTimeInterval(901)).0 == .running,"confirmed long running does not time out at 15 minutes")
+
+    let waiting=WorkingRows.resolve(.unknown,turn:turn,activity:nil,row:nil,pending:liveTime,available:true,previous:nil,now:observedAt)
+    check(waiting.0 == .waiting,"same-turn native pending maps to Waiting")
+    check(WorkingRows.resolve(.unknown,turn:turn,activity:nil,row:nil,pending:turn.prompt.addingTimeInterval(-1),available:true,previous:nil,now:observedAt).0 == .unknown,"prior-turn pending is not reused")
+    check(WorkingRows.resolve(.unknown,turn:turn,activity:nil,row:nil,pending:observedAt.addingTimeInterval(3),available:true,previous:nil,now:observedAt).0 == .unknown,"future pending is ignored")
+    check(WorkingRows.resolve(.completed,turn:turn,activity:nil,row:nil,pending:liveTime,available:true,previous:waiting.1,now:observedAt).0 == .completed,"exact completion supersedes native pending")
+    check(WorkingRows.resolve(.unknown,turn:turn,activity:nil,row:nil,available:false,previous:waiting.1,now:observedAt.addingTimeInterval(2)).0 == .waiting,"temporary read failure preserves waiting for same turn")
+    check(WorkingRows.resolve(.unknown,turn:turn,activity:nil,row:nil,available:true,previous:waiting.1,now:observedAt).0 == .unknown,"known absence clears prior waiting immediately")
+    let terminalActivity=turn.prompt.addingTimeInterval(1)
+    let terminal=WorkingRows.Row(updated:terminalActivity,phase:.completed,lastActivity:terminalActivity)
+    check(WorkingRows.historical(.unknown,turn:turn,activity:terminalActivity,row:terminal,now:terminalActivity) == .completed,"native completed with latest-turn activity fills an unknown history gap")
+    check(WorkingRows.historical(.unknown,turn:next,activity:nil,row:terminal,now:next.prompt) == nil,"native completion cannot carry into a newer prompt")
+    check(WorkingRows.historical(.unknown,turn:turn,activity:nil,row:terminal,now:terminalActivity) == nil,"title edit timestamp alone cannot verify completion")
+    check(WorkingRows.historical(.unknown,turn:turn,activity:terminalActivity.addingTimeInterval(1),row:terminal,now:terminalActivity.addingTimeInterval(1)) == nil,"newer correlated activity invalidates the stored completion")
+    check(WorkingRows.historical(.unknown,turn:turn,activity:terminalActivity,row:WorkingRows.Row(updated:terminalActivity,phase:.running,lastActivity:terminalActivity),now:terminalActivity) == nil,"active rows never imply completion")
+    check(WorkingRows.historical(.failed,turn:turn,activity:terminalActivity,row:terminal,now:terminalActivity) == nil,"exact log status supersedes native history")
+    check(WorkingRows.historical(.waiting,turn:turn,activity:terminalActivity,row:terminal,now:terminalActivity) == nil,"live waiting supersedes native history")
 
     let activeDB=folder.appendingPathComponent(".workbuddy/workbuddy.db")
     var liveDB:OpaquePointer?
@@ -1612,6 +3339,14 @@ if CommandLine.arguments.contains("--self-test") {
                 }
             }
         }
+        let dbPath=root.appendingPathComponent(p.directory+"/workbuddy.db").path
+        var db:OpaquePointer?
+        check(sqlite3_open(dbPath,&db)==SQLITE_OK,"open temporary native state fixture")
+        defer {sqlite3_close(db)}
+        check(sqlite3_exec(db,"PRAGMA journal_mode=WAL; CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, updated_at INTEGER, deleted_at INTEGER); INSERT INTO sessions VALUES ('session-0-99','active',\(old),NULL);",nil,nil,nil)==SQLITE_OK,"seed native state fixture in WAL")
+
+        check(sqlite3_exec(db,"ALTER TABLE sessions ADD COLUMN group_id TEXT; ALTER TABLE sessions ADD COLUMN space_id TEXT; CREATE TABLE spaces(id TEXT PRIMARY KEY, status TEXT, deleted_at INTEGER); INSERT INTO spaces VALUES('a','active',-1),('z','active',-1); UPDATE sessions SET space_id='a' WHERE id='session-0-99'; INSERT INTO sessions(id,status,updated_at,space_id) VALUES('session-1-99','active',\(old),'a'),('session-2-99','active',\(old),'z');",nil,nil,nil)==SQLITE_OK,"seed real group and space schema")
+
         let defaultsKey="BuddyDesk.Latency."+UUID().uuidString
         let defaults=UserDefaults(suiteName:defaultsKey)!
         defer {defaults.removePersistentDomain(forName:defaultsKey)}
@@ -1626,6 +3361,55 @@ if CommandLine.arguments.contains("--self-test") {
             return condition()
         }
         check(wait(8){model.snapshots[p]?.sessions.count==400},"initial scan of 808 fixture logs")
+        let lastID="session-0-99"
+        let pendingFixture=root.appendingPathComponent(p.directory+"/projects/sample-0/"+lastID+".jsonl")
+        let beforeLog=try Data(contentsOf:pendingFixture)
+        for (dbStatus,expected) in [("pending",RunPhase.waiting),("working",.running),("pending",.waiting),("active",.unknown)] {
+            let t=Int64(Date().timeIntervalSince1970*1000)
+            check(sqlite3_exec(db,"UPDATE sessions SET status='\(dbStatus)', updated_at=\(t) WHERE id='\(lastID)';",nil,nil,nil)==SQLITE_OK,"persist native status transition")
+            let start=ProcessInfo.processInfo.systemUptime
+            check(wait(1){model.snapshots[p]?.sessions.first(where:{$0.id==lastID})?.status == expected},"native \(dbStatus) -> \(expected.rawValue) in <1s")
+            print(String(format:"NATIVE_STATE_MS %@ %.0f",dbStatus,(ProcessInfo.processInfo.systemUptime-start)*1000))
+        }
+        let afterLog=try Data(contentsOf:pendingFixture)
+        check(beforeLog==afterLog,"native status changes require no log writes")
+        let beforeDelete=model.snapshots[p]!
+        let deletedCard=beforeDelete.sessions.first(where:{$0.id==lastID})!
+        let survivingCard=beforeDelete.sessions.first(where:{$0.id=="session-1-99"})!
+        let opened=BurstSelection(entry:BoardEntry(runs:[deletedCard,survivingCard]),origin:.zero,profile:p,bucket:.lastHour)
+        check(sqlite3_exec(db,"UPDATE sessions SET deleted_at=\(old) WHERE id='\(lastID)';",nil,nil,nil)==SQLITE_OK,"commit WorkBuddy deletion into fixture WAL")
+        let deletedAt=ProcessInfo.processInfo.systemUptime
+        check(NativeDeletions.load(URL(fileURLWithPath:dbPath))?.ids.contains(lastID)==true,"fresh navigation guard sees deletion even before watcher")
+        check(wait(1){model.snapshots[p]?.sessions.count==399},"deleted session vanishes in <1s without deleting its log")
+        print(String(format:"SESSION_DELETE_MS %.0f",(ProcessInfo.processInfo.systemUptime-deletedAt)*1000))
+        let afterDelete=model.snapshots[p]!
+        check(afterDelete.logCache.values.contains(where:{$0.session?.id==lastID}),"deletion filters an unchanged cached log")
+        check(opened.retaining(afterDelete.sessions)?.entry.runs.map(\.id)==[survivingCard.id],"open stack drops only the deleted card")
+        check(opened.retaining([])==nil,"empty stack closes")
+        check(model.snapshots[Profile.supported[0]]?.sessions.count==400,"same IDs in another instance are untouched")
+        check(!History.snapshot(for:p,at:root).sessions.contains(where:{$0.id==lastID}),"deleted log does not reappear after restart")
+        check(sqlite3_exec(db,"UPDATE sessions SET deleted_at=NULL WHERE id='\(lastID)';",nil,nil,nil)==SQLITE_OK,"restore fixture session")
+        check(wait(1){model.snapshots[p]?.sessions.count==400},"cleared deletion mark shows restored session")
+        let unmodifiedLog=try Data(contentsOf:pendingFixture)
+        check(unmodifiedLog==beforeLog,"deletion and restoration never write to the conversation log")
+
+        @MainActor func artOnBoard(_ id:String)->String? {model.snapshots[p]?.sessions.first(where:{$0.id==id})?.artID}
+        guard let startIcon=artOnBoard(lastID),let sibling=artOnBoard("session-1-99"),let destination=artOnBoard("session-2-99") else{fatalError("test art not available")}
+        check(startIcon != GroupArtAllocator.fallback && startIcon == sibling && startIcon != destination,"shared real group uses one icon and distinct group uses another")
+        check(sqlite3_exec(db,"UPDATE sessions SET space_id='z' WHERE id='session-0-99';",nil,nil,nil)==SQLITE_OK,"move one session via database only")
+        let groupStarted=ProcessInfo.processInfo.systemUptime
+        check(wait(1){artOnBoard(lastID)==destination},"group move adopts exact destination icon under 1s")
+        print(String(format:"GROUP_ICON_MOVE %.0fms",(ProcessInfo.processInfo.systemUptime-groupStarted)*1000))
+        check(artOnBoard("session-1-99")==sibling,"moving a session does not change unmoved cards")
+        let moved=artOnBoard(lastID)
+        check(sqlite3_exec(db,"ALTER TABLE spaces ADD COLUMN name TEXT; UPDATE spaces SET name='changed' WHERE id='z';",nil,nil,nil)==SQLITE_OK,"rename fixture group")
+        _=RunLoop.main.run(mode:.default,before:Date().addingTimeInterval(0.32))
+        check(artOnBoard(lastID)==moved,"group rename keeps stable icon")
+        check(sqlite3_exec(db,"UPDATE sessions SET group_id='manual-test' WHERE id='session-0-99';",nil,nil,nil)==SQLITE_OK,"write explicit group")
+        check(wait(1){artOnBoard(lastID).map{ $0 != moved && $0 != GroupArtAllocator.fallback }==true},"explicit WorkBuddy group overrides the space")
+        check(sqlite3_exec(db,"UPDATE sessions SET group_id=NULL,space_id=NULL WHERE id='session-0-99';",nil,nil,nil)==SQLITE_OK,"remove group")
+        check(wait(1){artOnBoard(lastID)==GroupArtAllocator.fallback},"removing group restores neutral icon")
+
         var ms:[Double]=[]
         for i in 0..<24 {
             let sid="session-\(i%4)-\(i)"
@@ -1647,6 +3431,74 @@ if CommandLine.arguments.contains("--self-test") {
         }
         print(String(format:"LATENCY n=%d p50=%.0fms max=%.0fms (808 synthetic logs, persisted change to board model)",
                      ms.count,ms.sorted()[ms.count/2],ms.max() ?? 0))
+
+        let manual=root.appendingPathComponent("other-account-nonstandard-data",isDirectory:true)
+        let logs=manual.appendingPathComponent("projects/fixture",isDirectory:true)
+        try FileManager.default.createDirectory(at:logs,withIntermediateDirectories:true)
+        let manualDB=manual.appendingPathComponent("workbuddy.db")
+        let manualID="manual-source-fixture"
+        let fresh=Int64(Date().timeIntervalSince1970*1000)
+        var alternate:OpaquePointer?
+        check(sqlite3_open(manualDB.path,&alternate)==SQLITE_OK,"open temporary nonstandard source fixture")
+        check(sqlite3_exec(alternate,"CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, updated_at INTEGER, deleted_at INTEGER); INSERT INTO sessions VALUES ('\(manualID)','active',\(fresh),NULL);",nil,nil,nil)==SQLITE_OK,"seed native source schema in custom folder")
+        sqlite3_close(alternate)
+        let manualLog=logs.appendingPathComponent(manualID+".jsonl")
+        let prompt="{\"type\":\"message\",\"role\":\"user\",\"sessionId\":\"\(manualID)\",\"timestamp\":\(fresh),\"providerData\":{\"conversationRequestId\":\"custom-request\"},\"content\":\"Custom directory\"}\n"
+        try Data(prompt.utf8).write(to:manualLog)
+        check(model.sourceRoot(p).lastPathComponent==p.directory && model.directoryReport(p) == .ready,"default is detected relative to the current user's home")
+        check(model.setDirectory(logs,for:p) != nil && model.sourceRoot(p).lastPathComponent==p.directory,"reject picking projects subfolder")
+        check(WorkBuddySource.status(manual.appendingPathComponent("absent")) == .missing &&
+              WorkBuddySource.status(logs) == .wrongFolder,"missing location and wrong directory are distinguished")
+        let invalid=manual.appendingPathComponent("incompatible",isDirectory:true)
+        try FileManager.default.createDirectory(at:invalid.appendingPathComponent("projects"),withIntermediateDirectories:true)
+        try Data("not a database".utf8).write(to:invalid.appendingPathComponent("workbuddy.db"))
+        check(WorkBuddySource.status(invalid) == .incompatible,"an unsupported file gets its own diagnostic")
+        check(sqlite3_exec(db,"ALTER TABLE sessions ADD COLUMN unread INTEGER DEFAULT 0; ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER; UPDATE sessions SET unread=1,last_activity_at=\(old) WHERE id='\(lastID)';",nil,nil,nil)==SQLITE_OK,"seed read confirmation at the original location")
+        check(wait(2){model.snapshots[p]?.sessions.first(where:{$0.id==lastID})?.readMark == .unread},"observe original source unread")
+        check(sqlite3_exec(db,"UPDATE sessions SET unread=0 WHERE id='\(lastID)';",nil,nil,nil)==SQLITE_OK,"record native read confirmation")
+        check(wait(2){model.snapshots[p]?.sessions.first(where:{$0.id==lastID})?.readMark == .seen},"observe original source confirmed read")
+        guard let original=model.snapshots[p]?.sessions.first(where:{$0.id==lastID}),
+              let choice=model.artChoice(original,in:p) else{fatalError("cannot find original source role")}
+        check(choice.group==nil && model.applyArt("cat",choice:choice),"pick a local role for the original source")
+        check(model.setDirectory(manual,for:p)==nil,"accept a valid nonstandard source directory")
+        check(wait(2){model.snapshots[p]?.sessions.map(\.id)==[manualID]},"custom directory replaces only the selected instance")
+        check(model.snapshots[p]?.sessions.first?.readMark == .unverified &&
+              model.snapshots[p]?.sessions.first?.artID == GroupArtAllocator.fallback,"switching source does not borrow the original preferences")
+        let shelfBytes=defaults.data(forKey:DirectoryPreferenceShelf.key)!
+        let restored=try JSONDecoder().decode(DirectoryPreferenceShelf.self,from:shelfBytes)
+        let originalRoot=WorkBuddySource.root(p,home:root,locations:[:])
+        check(restored.get(originalRoot).personal?[lastID]=="cat" &&
+              restored.get(originalRoot).read?.entries[lastID]?.mark == .seen,"persist directory preferences separately across app launches")
+        check(model.snapshots[Profile.supported[0]]?.sessions.count==400,"other instances stay unchanged")
+        check(model.setDirectory(manual,for:Profile.supported[0]) != nil,"refuse the same directory for two instances")
+        check(DeskModel(home:root,defaults:defaults).sourceRoot(p).lastPathComponent==manual.lastPathComponent,"custom location survives restart")
+        let finished="{\"type\":\"acp-terminal-state\",\"timestamp\":\(fresh+1),\"requestId\":\"custom-request\",\"stopReason\":\"end_turn\"}\n"
+        let handle=try FileHandle(forWritingTo:manualLog)
+        try handle.seekToEnd()
+        try handle.write(contentsOf:Data(finished.utf8))
+        try handle.close()
+        let customStart=ProcessInfo.processInfo.systemUptime
+        check(wait(1){model.snapshots[p]?.sessions.first?.status == .completed},"custom source watcher notices log-only update in under one second")
+        print(String(format:"CUSTOM_SOURCE_WATCH %.0fms",(ProcessInfo.processInfo.systemUptime-customStart)*1000))
+        let gesture=ArtClickDispatcher()
+        var openCount=0,pickCount=0
+        gesture.single={openCount+=1}
+        gesture.double={pickCount+=1}
+        gesture.receive(1,interval:0.12)
+        check(openCount==0 && pickCount==0,"single click waits through the double-click decision")
+        check(wait(1){openCount==1 && pickCount==0},"single click opens WorkBuddy routing only")
+        gesture.receive(1,interval:0.12)
+        gesture.receive(2,interval:0.12)
+        check(pickCount==1,"double click opens the picker immediately")
+        check(!wait(0.24){openCount>1},"double click cancels the pending WorkBuddy jump")
+        gesture.receive(1,interval:0.12)
+        gesture.cancel()
+        check(!wait(0.24){openCount>1},"removing the card cancels any pending jump")
+        check(model.setDirectory(nil,for:p)==nil,"restore auto detection")
+        check(wait(2){model.snapshots[p]?.sessions.count==400},"restoring defaults reloads original instance")
+        let recovered=model.snapshots[p]?.sessions.first(where:{$0.id==lastID})
+        check(recovered?.readMark == .seen && recovered?.artID=="cat","switching back restores confirmed reads and custom roles")
+
     }
 
 
@@ -1706,15 +3558,30 @@ if CommandLine.arguments.contains("--self-test") {
         let tUnread=ProcessInfo.processInfo.systemUptime
         check(wait(1){model.snapshots[b]?.sessions.first?.readMark == .unread},"committed WorkBuddy unread row appears without clicking BuddyDesk")
         let unreadMS=(ProcessInfo.processInfo.systemUptime-tUnread)*1000
+        check(model.snapshots[b]?.sessions.first.map {TaskSprite.usesCompletedUnread(.completed,$0.readMark)} == true,
+            "WorkBuddy unread drives completed-card palm")
         check(model.snapshots[a]?.sessions.first?.readMark == .unverified,"same ID in another instance remains unverified")
         apply("UPDATE sessions SET unread=0 WHERE id='same';")
         let tSeen=ProcessInfo.processInfo.systemUptime
         check(wait(1){model.snapshots[b]?.sessions.first?.readMark == .seen},"clearing WorkBuddy flag independently flips same card to read")
         let seenMS=(ProcessInfo.processInfo.systemUptime-tSeen)*1000
+        let savedData=defaults.data(forKey:SavedReadProfile.storageKey)
+        check(savedData != nil,"confirmed read evidence stored on disk")
+        let saved=try JSONDecoder().decode([String:SavedReadProfile].self,from:savedData ?? Data())
+        let reopened=History.snapshot(for:b,at:root,priorRead:saved[b.id])
+        check(reopened.sessions.first?.readMark == .seen,"fresh history after restart keeps confirmed reading")
+        let wrongProfile=History.snapshot(for:a,at:root,priorRead:saved[b.id])
+        check(wrongProfile.sessions.first?.readMark == .unverified,"other instance cannot borrow read evidence")
+        let nativeReadOnly=History.snapshot(for:b,at:root)
+        check(nativeReadOnly.sessions.first?.readMark == .unverified,"missing history never turns WorkBuddy default zero into confirmed read")
+        check(model.snapshots[b]?.sessions.first.map {TaskSprite.usesCompletedUnread(.completed,$0.readMark)} == false,
+            "WorkBuddy confirming read restores the same avatar's regular completion")
         print(String(format:"READ_SYNC_LATENCY unread=%.0fms seen=%.0fms",unreadMS,seenMS))
         check(Schedules.stamp(log.path)==original,"read sync did not require a JSONL change")
         apply("UPDATE sessions SET last_activity_at=last_activity_at+1 WHERE id='same';")
         check(wait(1){model.snapshots[b]?.sessions.first?.readMark == .unverified},"do not carry the read mark into newer content")
+        let newer=History.snapshot(for:b,at:root,priorRead:saved[b.id])
+        check(newer.sessions.first?.readMark == .unverified,"persisted reading rejected after an actual WorkBuddy revision change")
         apply("UPDATE sessions SET unread=1 WHERE id='same';")
         check(wait(1){model.snapshots[b]?.sessions.first?.readMark == .unread},"new unread can reappear")
         var timings:[Double]=[]
@@ -1737,6 +3604,46 @@ if CommandLine.arguments.contains("--self-test") {
         print(String(format:"RENAME_LATENCY n=%d max=%.0fms",timings.count,timings.max() ?? 0))
     }
 
+
+} else if let arg=CommandLine.arguments.firstIndex(of:"--render-pixel-trial"),arg+1 < CommandLine.arguments.count {
+    try MainActor.assumeIsolated {
+        let output=URL(fileURLWithPath:CommandLine.arguments[arg+1],isDirectory:true)
+        _=NSApplication.shared
+        let w=825,h=290,now=Date()
+        let items=[("小人 · 未读","office-person",ReadMark.unread),("小人 · 已读","office-person",.seen),
+                   ("猫 · 未读","cat",.unread),("猫 · 已读","cat",.seen),
+                   ("巧克力 · 未读","chocolate",.unread),("巧克力 · 已读","chocolate",.seen)]
+        for shade in [Shade.light,Shade.dark] {
+            let board=VStack(alignment:.leading,spacing:12) {
+                Text("BuddyDesk · 完成未读举手").font(.system(size:18,weight:.semibold))
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:9),count:4),alignment:.leading,spacing:9) {
+                    ForEach(items.indices,id:\.self) { i in
+                        let (title,sprite,mark)=items[i]
+                        let phase=RunPhase.completed
+                        let s=Session(id:"preview-\(i)",workspace:"样例空间",title:title,time:now,status:phase,readMark:mark,artID:sprite)
+                        SessionCard(card:s,phase:phase)
+                    }
+                }
+                Spacer(minLength:0)
+            }.padding(15).frame(width:CGFloat(w),height:CGFloat(h),alignment:.topLeading)
+             .background(Theme.hex(shade == .dark ? 0x171C25 : 0xF1F4F7))
+             .environment(\.colorScheme,shade == .dark ? .dark : .light)
+            let bounds=CGRect(x:0,y:0,width:w,height:h)
+            let window=NSWindow(contentRect:bounds,styleMask:.borderless,backing:.buffered,defer:false)
+            window.appearance=NSAppearance(named:shade == .dark ? .darkAqua : .aqua)
+            let host=NSHostingView(rootView:board)
+            host.frame=bounds
+            window.contentView=host
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            guard let rep=host.bitmapImageRepForCachingDisplay(in:bounds) else{throw CocoaError(.fileWriteUnknown)}
+            host.cacheDisplay(in:bounds,to:rep)
+            guard let data=rep.representation(using:.png,properties:[:]) else{throw CocoaError(.fileWriteUnknown)}
+            let file=output.appendingPathComponent("BuddyDesk-像素小人-\(shade.rawValue).png")
+            try data.write(to:file)
+            print("PIXEL_TRIAL_RENDER \(file.lastPathComponent)")
+        }
+    }
 } else if let index = CommandLine.arguments.firstIndex(of:"--render-fixture"),
           index+1 < CommandLine.arguments.count {
     try MainActor.assumeIsolated {
@@ -1749,9 +3656,9 @@ if CommandLine.arguments.contains("--self-test") {
         let offsets: [Double] = [0.2,0.37,0.55,0.72,0.80,0.89,0.95,1.2,1.7,2.1,2.4,2.9,3.4,4.7,6.5,10.3,15,35,90]
         let all=offsets.enumerated().map { i,age in Session(id:"fixture-\(i)",workspace:["BuddyDesk","项目交付","测试台"][i%3],title:titles[i%titles.count],time:now.addingTimeInterval(-age*3600),status:RunPhase.allCases[i%RunPhase.allCases.count]) }
         vm.snapshots[p]=Snapshot(sessions:all,accessible:true,truncatedFiles:0,scannedFiles:all.count)
-        for (w,h) in [(2560,1440),(1920,1080),(1440,900),(1280,800),(1024,768)] {
+        for (w,h) in [(2560,1440),(1920,1080),(1440,900),(1280,800),(1024,768),(700,610),(640,610)] {
             for shade in [Shade.light,Shade.dark] {
-                vm.shade=shade
+                vm.setShade(shade)
                 let view=DeskView(vm:vm).frame(width:CGFloat(w),height:CGFloat(h)).environment(\.colorScheme,shade == .dark ? .dark : .light)
                 let bounds=NSRect(x:0,y:0,width:CGFloat(w),height:CGFloat(h))
                 let window=NSWindow(contentRect:bounds,styleMask:.borderless,backing:.buffered,defer:false)
@@ -1773,6 +3680,99 @@ if CommandLine.arguments.contains("--self-test") {
             }
         }
     }
+
+
+} else if let flag=CommandLine.arguments.firstIndex(of:"--assert-shared-art"),flag+4<CommandLine.arguments.count {
+    let args=CommandLine.arguments
+    let h=FileManager.default.homeDirectoryForCurrentUser
+    let pairs=[(args[flag+1],args[flag+2]),(args[flag+3],args[flag+4])]
+    var snapshots:[String:Snapshot]=[:]
+    for (pid,sid) in pairs {
+        guard UUID(uuidString:sid) != nil,let p=Profile.supported.first(where:{$0.id==pid}) else{fatalError("invalid fixture selector")}
+        if snapshots[pid]==nil {snapshots[pid]=History.snapshot(for:p,at:h)}
+        check(snapshots[pid]?.sessions.contains(where:{$0.id==sid}) == true,"actual session has a BuddyDesk card")
+    }
+    var mapping=GroupArtAllocator()
+    mapping.reconcile(snapshots.compactMapValues(\.groupMembership),pools:GroupArtCatalog.pools)
+    let pair=pairs.compactMap{mapping.byProfile[$0.0]?[$0.1]}
+    check(pair.count==2 && pair[0].group==pair[1].group && pair[0].art==pair[1].art,"actual cards share the exact character")
+    print("SHARED_ART \(pair[0].art)")
+
+} else if CommandLine.arguments.contains("--dynamic-test") {
+    try MainActor.assumeIsolated {
+        let name="BuddyDeskDynamic-"+UUID().uuidString
+        let home=FileManager.default.temporaryDirectory.appendingPathComponent(name,isDirectory:true)
+        let defaults=UserDefaults(suiteName:name)!
+        defer {
+            defaults.removePersistentDomain(forName:name)
+            try? FileManager.default.removeItem(at:home)
+        }
+        try FileManager.default.createDirectory(at:home,withIntermediateDirectories:true)
+        func fixture(_ name:String)throws->URL {
+            let folder=home.appendingPathComponent(name,isDirectory:true)
+            try FileManager.default.createDirectory(at:folder.appendingPathComponent("projects/workspace"),withIntermediateDirectories:true)
+            var db:OpaquePointer?
+            defer {sqlite3_close(db)}
+            check(sqlite3_open(folder.appendingPathComponent("workbuddy.db").path,&db)==SQLITE_OK,"open isolated dynamic fixture")
+            check(sqlite3_exec(db,"CREATE TABLE sessions(id TEXT,status TEXT,updated_at INTEGER,deleted_at INTEGER);",nil,nil,nil)==SQLITE_OK,"initialize isolated dynamic fixture")
+            return folder
+        }
+        let model=DeskModel(home:home,defaults:defaults)
+        check(model.profiles.count==3 && model.visibleProfiles.isEmpty,"no default directories produces an empty board")
+        model.setHideUnconfigured(false)
+        check(model.visibleProfiles.count==3,"show all default placeholders on request")
+        model.setHideUnconfigured(true)
+        _ = try fixture(".workbuddy-b")
+        let fourth=try fixture("custom-fourth")
+        let fifth=try fixture("custom-fifth")
+        check(model.addInstance(fourth)==nil && model.addInstance(fifth)==nil,"allow fourth and fifth native dirs")
+        let chosen=model.profile
+        check(model.profiles.count==5 && model.visibleProfiles.map(\.id).contains("B"),"discover tracked default and custom dirs")
+        check(model.addInstance(fifth) != nil,"duplicate directory rejected")
+        let alias=home.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at:alias,withDestinationURL:fifth)
+        check(model.addInstance(alias) != nil,"canonical duplicate directory rejected")
+        check(model.addInstance(home) != nil,"unverified directory rejected")
+        model.renameInstance(chosen,to:"团队工作台")
+        check(model.profile.id==chosen.id && model.profile.label=="团队工作台","rename preserves selected ID")
+        let reload=DeskModel(home:home,defaults:defaults)
+        check(reload.profile.id==chosen.id && reload.profile.label=="团队工作台" && reload.profiles.count==5,"restart restores binding and selection")
+        reload.startWatching()
+        reload.refresh()
+        func wait(_ ready:()->Bool)->Bool {
+            let until=Date().addingTimeInterval(4)
+            while !ready() && Date()<until {
+                _=RunLoop.main.run(mode:.default,before:Date().addingTimeInterval(0.015))
+            }
+            return ready()
+        }
+        check(wait {reload.snapshots[chosen]?.accessible==true},"custom source is read independently")
+        let now=Int64(Date().timeIntervalSince1970*1000)
+        let json="{\"type\":\"message\",\"role\":\"user\",\"sessionId\":\"dynamic-only\",\"timestamp\":\(now),\"content\":\"fifth instance\"}\n"
+        try Data(json.utf8).write(to:fifth.appendingPathComponent("projects/workspace/dynamic-only.jsonl"))
+        check(wait {reload.snapshots[chosen]?.sessions.contains(where:{$0.id=="dynamic-only"})==true},"watch ordinary edits in custom root")
+        check(reload.snapshots[Profile.supported[1]]?.sessions.contains(where:{$0.id=="dynamic-only"})==false,"custom updates never cross instances")
+        reload.removeInstance(chosen)
+        check(reload.profile.id=="B" && reload.snapshots[chosen]==nil && reload.profiles.count==4,"removal clears only the binding and selects visible fallback")
+        check(FileManager.default.fileExists(atPath:fifth.appendingPathComponent("workbuddy.db").path),"no source file removed")
+        check(DeskModel(home:home,defaults:defaults).profiles.count==4,"removal persists")
+        print("DYNAMIC_TEST PASS")
+    }
+} else if CommandLine.arguments.contains("--group-art-diagnostics") {
+    let home=FileManager.default.homeDirectoryForCurrentUser
+    var reads:[String:NativeGroups.Membership]=[:]
+    for profile in Profile.supported {
+        let db=home.appendingPathComponent(profile.directory).appendingPathComponent("workbuddy.db")
+        if let snapshot=NativeGroups.load(db) {reads[profile.id]=snapshot}
+    }
+    var art=GroupArtAllocator()
+    art.reconcile(reads,pools:GroupArtCatalog.pools)
+    for profile in Profile.supported {
+        let groupCount=Set(reads[profile.id]?.groups.values.map{$0} ?? []).count
+        let assignments=Array(art.byProfile[profile.id]?.values ?? [:].values)
+        print("GROUP_ART \(profile.id) groups=\(groupCount) assigned=\(assignments.count) distinct=\(Set(assignments.map(\.art)).count)")
+    }
+
 } else if CommandLine.arguments.contains("--route-diagnostics") {
     MainActor.assumeIsolated {
         let home=FileManager.default.homeDirectoryForCurrentUser
@@ -1787,6 +3787,9 @@ if CommandLine.arguments.contains("--self-test") {
         let s = History.snapshot(for: p, at: home)
         let statuses=Dictionary(grouping:s.sessions,by:{$0.status}).map { "\($0.key.rawValue)=\($0.value.count)" }.sorted().joined(separator:",")
         let titles=s.sessions.filter{$0.hasDisplayTitle}.count
+        print("HISTORICAL \(p.id) fallback=\(s.sessions.filter(\.historicalStatus).count)")
+        let removed=s.logCache.values.compactMap{$0.session?.id}.filter{s.deletions?.ids.contains($0)==true}
+        print("DELETION_CHECK \(p.id) hidden=\(Set(removed).count) activeMatches=\(s.sessions.filter{s.deletions?.ids.contains($0.id)==true}.count) verified=\(s.deletions != nil)")
         print("\(p.id): accessible=\(s.accessible) scanned=\(s.scannedFiles) sessions=\(s.sessions.count) displayTitle=\(titles) status=[\(statuses)]")
     }
 } else {

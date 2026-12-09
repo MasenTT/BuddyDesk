@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 1,
+  "id": "pun-newton",
+  "displayName": "牛炖",
+  "category": "人物",
+  "frameSize": {
+    "width": 44,
+    "height": 38
+  },
+  "anchor": {
+    "x": 16,
+    "y": 34
+  },
+  "layout": "horizontal",
+  "states": {
+    "planning": {
+      "sheet": "planning.png",
+      "frameCount": 4,
+      "durationsMs": [
+        180,
+        200,
+        240,
+        100
+      ],
+      "holdFrame": 3,
+      "loop": false
+    },
+    "running": {
+      "sheet": "running.png",
+      "frameCount": 4,
+      "durationsMs": [
+        150,
+        150,
+        150,
+        150
+      ],
+      "holdFrame": 3,
+      "loop": true
+    },
+    "waiting": {
+      "sheet": "waiting.png",
+      "frameCount": 4,
+      "durationsMs": [
+        170,
+        190,
+        220,
+        100
+      ],
+      "holdFrame": 3,
+      "loop": false
+    },
+    "completed": {
+      "sheet": "completed.png",
+      "frameCount": 5,
+      "durationsMs": [
+        160,
+        170,
+        140,
+        200,
+        100
+      ],
+      "holdFrame": 4,
+      "loop": false
+    },
+    "failed": {
+      "sheet": "failed.png",
+      "frameCount": 4,
+      "durationsMs": [
+        125,
+        115,
+        230,
+        100
+      ],
+      "holdFrame": 3,
+      "loop": false
+    },
+    "stopped": {
+      "sheet": "stopped.png",
+      "frameCount": 4,
+      "durationsMs": [
+        165,
+        200,
+        240,
+        100
+      ],
+      "holdFrame": 3,
+      "loop": false
+    },
+    "unknown": {
+      "sheet": "unknown.png",
+      "frameCount": 4,
+      "durationsMs": [
+        180,
+        165,
+        230,
+        100
+      ],
+      "holdFrame": 3,
+      "loop": false
+    }
+  },
+  "variants": {
+    "completedUnread": {
+      "sheet": "completed-unread.png",
+      "frameCount": 4,
+      "durationsMs": [
+        150,
+        160,
+        180,
+        120
+      ],
+      "holdFrame": 3,
+      "loop": false
+    }
+  }
+}

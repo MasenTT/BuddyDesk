@@ -1,0 +1,914 @@
+[
+  {
+    "id": "cat",
+    "displayName": "猫",
+    "category": "动物",
+    "manifest": "characters/cat/manifest.json"
+  },
+  {
+    "id": "corgi",
+    "displayName": "柯基",
+    "category": "动物",
+    "manifest": "characters/corgi/manifest.json"
+  },
+  {
+    "id": "panda",
+    "displayName": "熊猫",
+    "category": "动物",
+    "manifest": "characters/panda/manifest.json"
+  },
+  {
+    "id": "fox",
+    "displayName": "狐狸",
+    "category": "动物",
+    "manifest": "characters/fox/manifest.json"
+  },
+  {
+    "id": "rabbit",
+    "displayName": "兔子",
+    "category": "动物",
+    "manifest": "characters/rabbit/manifest.json"
+  },
+  {
+    "id": "bear",
+    "displayName": "棕熊",
+    "category": "动物",
+    "manifest": "characters/bear/manifest.json"
+  },
+  {
+    "id": "polar-bear",
+    "displayName": "北极熊",
+    "category": "动物",
+    "manifest": "characters/polar-bear/manifest.json"
+  },
+  {
+    "id": "koala",
+    "displayName": "考拉",
+    "category": "动物",
+    "manifest": "characters/koala/manifest.json"
+  },
+  {
+    "id": "tiger",
+    "displayName": "老虎",
+    "category": "动物",
+    "manifest": "characters/tiger/manifest.json"
+  },
+  {
+    "id": "lion",
+    "displayName": "狮子",
+    "category": "动物",
+    "manifest": "characters/lion/manifest.json"
+  },
+  {
+    "id": "leopard",
+    "displayName": "豹子",
+    "category": "动物",
+    "manifest": "characters/leopard/manifest.json"
+  },
+  {
+    "id": "wolf",
+    "displayName": "狼",
+    "category": "动物",
+    "manifest": "characters/wolf/manifest.json"
+  },
+  {
+    "id": "raccoon",
+    "displayName": "浣熊",
+    "category": "动物",
+    "manifest": "characters/raccoon/manifest.json"
+  },
+  {
+    "id": "red-panda",
+    "displayName": "小熊猫",
+    "category": "动物",
+    "manifest": "characters/red-panda/manifest.json"
+  },
+  {
+    "id": "otter",
+    "displayName": "水獭",
+    "category": "动物",
+    "manifest": "characters/otter/manifest.json"
+  },
+  {
+    "id": "capybara",
+    "displayName": "卡皮巴拉",
+    "category": "动物",
+    "manifest": "characters/capybara/manifest.json"
+  },
+  {
+    "id": "hamster",
+    "displayName": "仓鼠",
+    "category": "动物",
+    "manifest": "characters/hamster/manifest.json"
+  },
+  {
+    "id": "squirrel",
+    "displayName": "松鼠",
+    "category": "动物",
+    "manifest": "characters/squirrel/manifest.json"
+  },
+  {
+    "id": "hedgehog",
+    "displayName": "刺猬",
+    "category": "动物",
+    "manifest": "characters/hedgehog/manifest.json"
+  },
+  {
+    "id": "deer",
+    "displayName": "鹿",
+    "category": "动物",
+    "manifest": "characters/deer/manifest.json"
+  },
+  {
+    "id": "giraffe",
+    "displayName": "长颈鹿",
+    "category": "动物",
+    "manifest": "characters/giraffe/manifest.json"
+  },
+  {
+    "id": "elephant",
+    "displayName": "大象",
+    "category": "动物",
+    "manifest": "characters/elephant/manifest.json"
+  },
+  {
+    "id": "hippo",
+    "displayName": "河马",
+    "category": "动物",
+    "manifest": "characters/hippo/manifest.json"
+  },
+  {
+    "id": "pig",
+    "displayName": "小猪",
+    "category": "动物",
+    "manifest": "characters/pig/manifest.json"
+  },
+  {
+    "id": "cow",
+    "displayName": "奶牛",
+    "category": "动物",
+    "manifest": "characters/cow/manifest.json"
+  },
+  {
+    "id": "sheep",
+    "displayName": "绵羊",
+    "category": "动物",
+    "manifest": "characters/sheep/manifest.json"
+  },
+  {
+    "id": "alpaca",
+    "displayName": "羊驼",
+    "category": "动物",
+    "manifest": "characters/alpaca/manifest.json"
+  },
+  {
+    "id": "monkey",
+    "displayName": "猴子",
+    "category": "动物",
+    "manifest": "characters/monkey/manifest.json"
+  },
+  {
+    "id": "frog",
+    "displayName": "青蛙",
+    "category": "动物",
+    "manifest": "characters/frog/manifest.json"
+  },
+  {
+    "id": "axolotl",
+    "displayName": "蝾螈",
+    "category": "动物",
+    "manifest": "characters/axolotl/manifest.json"
+  },
+  {
+    "id": "penguin",
+    "displayName": "企鹅",
+    "category": "动物",
+    "manifest": "characters/penguin/manifest.json"
+  },
+  {
+    "id": "owl",
+    "displayName": "猫头鹰",
+    "category": "动物",
+    "manifest": "characters/owl/manifest.json"
+  },
+  {
+    "id": "duck",
+    "displayName": "小鸭",
+    "category": "动物",
+    "manifest": "characters/duck/manifest.json"
+  },
+  {
+    "id": "chick",
+    "displayName": "小鸡",
+    "category": "动物",
+    "manifest": "characters/chick/manifest.json"
+  },
+  {
+    "id": "turtle",
+    "displayName": "乌龟",
+    "category": "动物",
+    "manifest": "characters/turtle/manifest.json"
+  },
+  {
+    "id": "octopus",
+    "displayName": "章鱼",
+    "category": "动物",
+    "manifest": "characters/octopus/manifest.json"
+  },
+  {
+    "id": "apple",
+    "displayName": "红苹果",
+    "category": "水果",
+    "manifest": "characters/apple/manifest.json"
+  },
+  {
+    "id": "green-apple",
+    "displayName": "青苹果",
+    "category": "水果",
+    "manifest": "characters/green-apple/manifest.json"
+  },
+  {
+    "id": "pear",
+    "displayName": "雪梨",
+    "category": "水果",
+    "manifest": "characters/pear/manifest.json"
+  },
+  {
+    "id": "asian-pear",
+    "displayName": "香梨",
+    "category": "水果",
+    "manifest": "characters/asian-pear/manifest.json"
+  },
+  {
+    "id": "banana",
+    "displayName": "香蕉",
+    "category": "水果",
+    "manifest": "characters/banana/manifest.json"
+  },
+  {
+    "id": "orange",
+    "displayName": "橙子",
+    "category": "水果",
+    "manifest": "characters/orange/manifest.json"
+  },
+  {
+    "id": "tangerine",
+    "displayName": "橘子",
+    "category": "水果",
+    "manifest": "characters/tangerine/manifest.json"
+  },
+  {
+    "id": "lemon",
+    "displayName": "柠檬",
+    "category": "水果",
+    "manifest": "characters/lemon/manifest.json"
+  },
+  {
+    "id": "lime",
+    "displayName": "青柠",
+    "category": "水果",
+    "manifest": "characters/lime/manifest.json"
+  },
+  {
+    "id": "grapefruit",
+    "displayName": "西柚",
+    "category": "水果",
+    "manifest": "characters/grapefruit/manifest.json"
+  },
+  {
+    "id": "strawberry",
+    "displayName": "草莓",
+    "category": "水果",
+    "manifest": "characters/strawberry/manifest.json"
+  },
+  {
+    "id": "blueberry",
+    "displayName": "蓝莓",
+    "category": "水果",
+    "manifest": "characters/blueberry/manifest.json"
+  },
+  {
+    "id": "raspberry",
+    "displayName": "树莓",
+    "category": "水果",
+    "manifest": "characters/raspberry/manifest.json"
+  },
+  {
+    "id": "blackberry",
+    "displayName": "黑莓",
+    "category": "水果",
+    "manifest": "characters/blackberry/manifest.json"
+  },
+  {
+    "id": "grapes",
+    "displayName": "葡萄",
+    "category": "水果",
+    "manifest": "characters/grapes/manifest.json"
+  },
+  {
+    "id": "muscat",
+    "displayName": "青提",
+    "category": "水果",
+    "manifest": "characters/muscat/manifest.json"
+  },
+  {
+    "id": "watermelon",
+    "displayName": "西瓜",
+    "category": "水果",
+    "manifest": "characters/watermelon/manifest.json"
+  },
+  {
+    "id": "cantaloupe",
+    "displayName": "哈密瓜",
+    "category": "水果",
+    "manifest": "characters/cantaloupe/manifest.json"
+  },
+  {
+    "id": "pineapple",
+    "displayName": "菠萝",
+    "category": "水果",
+    "manifest": "characters/pineapple/manifest.json"
+  },
+  {
+    "id": "mango",
+    "displayName": "芒果",
+    "category": "水果",
+    "manifest": "characters/mango/manifest.json"
+  },
+  {
+    "id": "peach",
+    "displayName": "桃子",
+    "category": "水果",
+    "manifest": "characters/peach/manifest.json"
+  },
+  {
+    "id": "plum",
+    "displayName": "李子",
+    "category": "水果",
+    "manifest": "characters/plum/manifest.json"
+  },
+  {
+    "id": "cherry",
+    "displayName": "樱桃",
+    "category": "水果",
+    "manifest": "characters/cherry/manifest.json"
+  },
+  {
+    "id": "kiwi",
+    "displayName": "猕猴桃",
+    "category": "水果",
+    "manifest": "characters/kiwi/manifest.json"
+  },
+  {
+    "id": "dragon-fruit",
+    "displayName": "火龙果",
+    "category": "水果",
+    "manifest": "characters/dragon-fruit/manifest.json"
+  },
+  {
+    "id": "pomegranate",
+    "displayName": "石榴",
+    "category": "水果",
+    "manifest": "characters/pomegranate/manifest.json"
+  },
+  {
+    "id": "lychee",
+    "displayName": "荔枝",
+    "category": "水果",
+    "manifest": "characters/lychee/manifest.json"
+  },
+  {
+    "id": "longan",
+    "displayName": "桂圆",
+    "category": "水果",
+    "manifest": "characters/longan/manifest.json"
+  },
+  {
+    "id": "coconut",
+    "displayName": "椰子",
+    "category": "水果",
+    "manifest": "characters/coconut/manifest.json"
+  },
+  {
+    "id": "avocado",
+    "displayName": "牛油果",
+    "category": "水果",
+    "manifest": "characters/avocado/manifest.json"
+  },
+  {
+    "id": "fig",
+    "displayName": "无花果",
+    "category": "水果",
+    "manifest": "characters/fig/manifest.json"
+  },
+  {
+    "id": "persimmon",
+    "displayName": "柿子",
+    "category": "水果",
+    "manifest": "characters/persimmon/manifest.json"
+  },
+  {
+    "id": "yangmei",
+    "displayName": "杨梅",
+    "category": "水果",
+    "manifest": "characters/yangmei/manifest.json"
+  },
+  {
+    "id": "loquat",
+    "displayName": "枇杷",
+    "category": "水果",
+    "manifest": "characters/loquat/manifest.json"
+  },
+  {
+    "id": "mangosteen",
+    "displayName": "山竹",
+    "category": "水果",
+    "manifest": "characters/mangosteen/manifest.json"
+  },
+  {
+    "id": "starfruit",
+    "displayName": "杨桃",
+    "category": "水果",
+    "manifest": "characters/starfruit/manifest.json"
+  },
+  {
+    "id": "toast",
+    "displayName": "吐司",
+    "category": "食物",
+    "manifest": "characters/toast/manifest.json"
+  },
+  {
+    "id": "croissant",
+    "displayName": "可颂",
+    "category": "食物",
+    "manifest": "characters/croissant/manifest.json"
+  },
+  {
+    "id": "baguette",
+    "displayName": "法棍",
+    "category": "食物",
+    "manifest": "characters/baguette/manifest.json"
+  },
+  {
+    "id": "bao",
+    "displayName": "包子",
+    "category": "食物",
+    "manifest": "characters/bao/manifest.json"
+  },
+  {
+    "id": "dumpling",
+    "displayName": "饺子",
+    "category": "食物",
+    "manifest": "characters/dumpling/manifest.json"
+  },
+  {
+    "id": "shumai",
+    "displayName": "烧卖",
+    "category": "食物",
+    "manifest": "characters/shumai/manifest.json"
+  },
+  {
+    "id": "onigiri",
+    "displayName": "饭团",
+    "category": "食物",
+    "manifest": "characters/onigiri/manifest.json"
+  },
+  {
+    "id": "sushi",
+    "displayName": "寿司",
+    "category": "食物",
+    "manifest": "characters/sushi/manifest.json"
+  },
+  {
+    "id": "rice-ball",
+    "displayName": "紫米团",
+    "category": "食物",
+    "manifest": "characters/rice-ball/manifest.json"
+  },
+  {
+    "id": "noodles",
+    "displayName": "拉面",
+    "category": "食物",
+    "manifest": "characters/noodles/manifest.json"
+  },
+  {
+    "id": "hot-pot",
+    "displayName": "火锅",
+    "category": "食物",
+    "manifest": "characters/hot-pot/manifest.json"
+  },
+  {
+    "id": "fried-rice",
+    "displayName": "炒饭",
+    "category": "食物",
+    "manifest": "characters/fried-rice/manifest.json"
+  },
+  {
+    "id": "pizza",
+    "displayName": "披萨",
+    "category": "食物",
+    "manifest": "characters/pizza/manifest.json"
+  },
+  {
+    "id": "burger",
+    "displayName": "汉堡",
+    "category": "食物",
+    "manifest": "characters/burger/manifest.json"
+  },
+  {
+    "id": "sandwich",
+    "displayName": "三明治",
+    "category": "食物",
+    "manifest": "characters/sandwich/manifest.json"
+  },
+  {
+    "id": "fries",
+    "displayName": "薯条",
+    "category": "食物",
+    "manifest": "characters/fries/manifest.json"
+  },
+  {
+    "id": "taco",
+    "displayName": "塔可",
+    "category": "食物",
+    "manifest": "characters/taco/manifest.json"
+  },
+  {
+    "id": "egg",
+    "displayName": "煎蛋",
+    "category": "食物",
+    "manifest": "characters/egg/manifest.json"
+  },
+  {
+    "id": "omelet",
+    "displayName": "蛋包饭",
+    "category": "食物",
+    "manifest": "characters/omelet/manifest.json"
+  },
+  {
+    "id": "bubble-tea",
+    "displayName": "珍珠奶茶",
+    "category": "食物",
+    "manifest": "characters/bubble-tea/manifest.json"
+  },
+  {
+    "id": "milk",
+    "displayName": "牛奶盒",
+    "category": "食物",
+    "manifest": "characters/milk/manifest.json"
+  },
+  {
+    "id": "juice",
+    "displayName": "果汁盒",
+    "category": "食物",
+    "manifest": "characters/juice/manifest.json"
+  },
+  {
+    "id": "cupcake",
+    "displayName": "纸杯蛋糕",
+    "category": "食物",
+    "manifest": "characters/cupcake/manifest.json"
+  },
+  {
+    "id": "cake",
+    "displayName": "草莓蛋糕",
+    "category": "食物",
+    "manifest": "characters/cake/manifest.json"
+  },
+  {
+    "id": "donut",
+    "displayName": "甜甜圈",
+    "category": "食物",
+    "manifest": "characters/donut/manifest.json"
+  },
+  {
+    "id": "ice-cream",
+    "displayName": "甜筒",
+    "category": "食物",
+    "manifest": "characters/ice-cream/manifest.json"
+  },
+  {
+    "id": "popsicle",
+    "displayName": "冰棒",
+    "category": "食物",
+    "manifest": "characters/popsicle/manifest.json"
+  },
+  {
+    "id": "cookie",
+    "displayName": "曲奇",
+    "category": "食物",
+    "manifest": "characters/cookie/manifest.json"
+  },
+  {
+    "id": "mooncake",
+    "displayName": "月饼",
+    "category": "食物",
+    "manifest": "characters/mooncake/manifest.json"
+  },
+  {
+    "id": "mochi",
+    "displayName": "麻薯",
+    "category": "食物",
+    "manifest": "characters/mochi/manifest.json"
+  },
+  {
+    "id": "pudding",
+    "displayName": "布丁",
+    "category": "食物",
+    "manifest": "characters/pudding/manifest.json"
+  },
+  {
+    "id": "chocolate",
+    "displayName": "巧克力",
+    "category": "食物",
+    "manifest": "characters/chocolate/manifest.json"
+  },
+  {
+    "id": "zongzi",
+    "displayName": "粽子",
+    "category": "食物",
+    "manifest": "characters/zongzi/manifest.json"
+  },
+  {
+    "id": "flowerroll",
+    "displayName": "花卷",
+    "category": "食物",
+    "manifest": "characters/flowerroll/manifest.json"
+  },
+  {
+    "id": "oden",
+    "displayName": "关东煮",
+    "category": "食物",
+    "manifest": "characters/oden/manifest.json"
+  },
+  {
+    "id": "eggtart",
+    "displayName": "蛋挞",
+    "category": "食物",
+    "manifest": "characters/eggtart/manifest.json"
+  },
+  {
+    "id": "pun-kong",
+    "displayName": "孔夫籽",
+    "category": "人物",
+    "manifest": "characters/pun-kong/manifest.json"
+  },
+  {
+    "id": "pun-zhuang",
+    "displayName": "庄籽",
+    "category": "人物",
+    "manifest": "characters/pun-zhuang/manifest.json"
+  },
+  {
+    "id": "pun-li",
+    "displayName": "李白糖",
+    "category": "人物",
+    "manifest": "characters/pun-li/manifest.json"
+  },
+  {
+    "id": "pun-du",
+    "displayName": "杜甫饼",
+    "category": "人物",
+    "manifest": "characters/pun-du/manifest.json"
+  },
+  {
+    "id": "pun-su",
+    "displayName": "苏东坡肉",
+    "category": "人物",
+    "manifest": "characters/pun-su/manifest.json"
+  },
+  {
+    "id": "pun-wang",
+    "displayName": "王维他命",
+    "category": "人物",
+    "manifest": "characters/pun-wang/manifest.json"
+  },
+  {
+    "id": "pun-einstein",
+    "displayName": "爱因斯毯",
+    "category": "人物",
+    "manifest": "characters/pun-einstein/manifest.json"
+  },
+  {
+    "id": "pun-newton",
+    "displayName": "牛炖",
+    "category": "人物",
+    "manifest": "characters/pun-newton/manifest.json"
+  },
+  {
+    "id": "pun-da-vinci",
+    "displayName": "达芬奇异果",
+    "category": "人物",
+    "manifest": "characters/pun-da-vinci/manifest.json"
+  },
+  {
+    "id": "pun-beethoven",
+    "displayName": "贝多芬芳",
+    "category": "人物",
+    "manifest": "characters/pun-beethoven/manifest.json"
+  },
+  {
+    "id": "pun-shakespeare",
+    "displayName": "莎士比鸭",
+    "category": "人物",
+    "manifest": "characters/pun-shakespeare/manifest.json"
+  },
+  {
+    "id": "pun-galileo",
+    "displayName": "伽利略懂",
+    "category": "人物",
+    "manifest": "characters/pun-galileo/manifest.json"
+  },
+  {
+    "id": "pun-curie",
+    "displayName": "居里厘",
+    "category": "人物",
+    "manifest": "characters/pun-curie/manifest.json"
+  },
+  {
+    "id": "pun-debussy",
+    "displayName": "德彪茜茶",
+    "category": "人物",
+    "manifest": "characters/pun-debussy/manifest.json"
+  },
+  {
+    "id": "pun-key",
+    "displayName": "肖邦我一下",
+    "category": "人物",
+    "manifest": "characters/pun-key/manifest.json"
+  },
+  {
+    "id": "pun-yang",
+    "displayName": "杨万里路",
+    "category": "人物",
+    "manifest": "characters/pun-yang/manifest.json"
+  },
+  {
+    "id": "pun-luban",
+    "displayName": "鲁搬",
+    "category": "人物",
+    "manifest": "characters/pun-luban/manifest.json"
+  },
+  {
+    "id": "hero-ticket",
+    "displayName": "周杰轮",
+    "category": "人物",
+    "manifest": "characters/hero-ticket/manifest.json",
+    "aliases": [
+      "周杰伦"
+    ]
+  },
+  {
+    "id": "hero-mechanic",
+    "displayName": "林俊洁",
+    "category": "人物",
+    "manifest": "characters/hero-mechanic/manifest.json",
+    "aliases": [
+      "林俊杰"
+    ]
+  },
+  {
+    "id": "hero-glass",
+    "displayName": "陈奕讯",
+    "category": "人物",
+    "manifest": "characters/hero-glass/manifest.json",
+    "aliases": [
+      "陈奕迅"
+    ]
+  },
+  {
+    "id": "hero-cloud",
+    "displayName": "张学柚",
+    "category": "人物",
+    "manifest": "characters/hero-cloud/manifest.json",
+    "aliases": [
+      "张学友"
+    ]
+  },
+  {
+    "id": "hero-bell",
+    "displayName": "刘德花",
+    "category": "人物",
+    "manifest": "characters/hero-bell/manifest.json",
+    "aliases": [
+      "刘德华"
+    ]
+  },
+  {
+    "id": "hero-shell",
+    "displayName": "周星池",
+    "category": "人物",
+    "manifest": "characters/hero-shell/manifest.json",
+    "aliases": [
+      "周星驰"
+    ]
+  },
+  {
+    "id": "hero-pin",
+    "displayName": "橙龙",
+    "category": "人物",
+    "manifest": "characters/hero-pin/manifest.json",
+    "aliases": [
+      "成龙"
+    ]
+  },
+  {
+    "id": "hero-spark",
+    "displayName": "李莲结",
+    "category": "人物",
+    "manifest": "characters/hero-spark/manifest.json",
+    "aliases": [
+      "李连杰"
+    ]
+  },
+  {
+    "id": "hero-bead",
+    "displayName": "郭富橙",
+    "category": "人物",
+    "manifest": "characters/hero-bead/manifest.json",
+    "aliases": [
+      "郭富城"
+    ]
+  },
+  {
+    "id": "hero-ribbon",
+    "displayName": "梨鸣",
+    "category": "人物",
+    "manifest": "characters/hero-ribbon/manifest.json",
+    "aliases": [
+      "黎明"
+    ]
+  },
+  {
+    "id": "hero-petal",
+    "displayName": "王飞",
+    "category": "人物",
+    "manifest": "characters/hero-petal/manifest.json",
+    "aliases": [
+      "王菲"
+    ]
+  },
+  {
+    "id": "hero-anchor",
+    "displayName": "孙燕子",
+    "category": "人物",
+    "manifest": "characters/hero-anchor/manifest.json",
+    "aliases": [
+      "孙燕姿"
+    ]
+  },
+  {
+    "id": "hero-badge",
+    "displayName": "张惠莓",
+    "category": "人物",
+    "manifest": "characters/hero-badge/manifest.json",
+    "aliases": [
+      "张惠妹"
+    ]
+  },
+  {
+    "id": "hero-dial",
+    "displayName": "张勺涵",
+    "category": "人物",
+    "manifest": "characters/hero-dial/manifest.json",
+    "aliases": [
+      "张韶涵"
+    ]
+  },
+  {
+    "id": "hero-thread",
+    "displayName": "菜衣林",
+    "category": "人物",
+    "manifest": "characters/hero-thread/manifest.json",
+    "aliases": [
+      "蔡依林"
+    ]
+  },
+  {
+    "id": "hero-tag",
+    "displayName": "邓紫旗",
+    "category": "人物",
+    "manifest": "characters/hero-tag/manifest.json",
+    "aliases": [
+      "邓紫棋"
+    ]
+  },
+  {
+    "id": "hero-lantern",
+    "displayName": "梁静如意",
+    "category": "人物",
+    "manifest": "characters/hero-lantern/manifest.json",
+    "aliases": [
+      "梁静茹"
+    ]
+  },
+  {
+    "id": "hero-wrench",
+    "displayName": "王心铃",
+    "category": "人物",
+    "manifest": "characters/hero-wrench/manifest.json",
+    "aliases": [
+      "王心凌"
+    ]
+  }
+]

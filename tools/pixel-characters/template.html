@@ -1,0 +1,29 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BuddyDesk · __COUNT__ 像素角色</title>
+<style>
+*{box-sizing:border-box}:root{color-scheme:light dark;--ink:#333648;--sub:#5f6072;--line:#d8d7e0;--hot:#f0eef8;--bg:#fcfbf8}body{margin:0;color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;background:var(--bg)}main{width:min(1050px,94vw);margin:28px auto}h1{font-size:clamp(26px,5vw,42px);margin:0 0 5px}p{margin:0;color:var(--sub)}header{margin-bottom:20px}.filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:9px}button,input{color:inherit;background:transparent;border:1px solid var(--line);border-radius:6px;padding:6px 12px;font:inherit}button{cursor:pointer}button:hover,button[aria-pressed=true]{background:var(--hot)}input{min-width:150px;flex:1}button:focus-visible,input:focus-visible{outline:2px solid #6c55a7;outline-offset:2px}.index{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:5px 9px;margin-top:12px}.tile{display:grid;justify-items:center;gap:2px;border-color:transparent;padding:5px}.tile img,.pose canvas{width:88px;height:76px;image-rendering:pixelated;display:block}.tile span{white-space:nowrap}dialog{width:min(840px,94vw);max-height:90vh;overflow:auto;border:1px solid var(--line);border-radius:10px;color:inherit;background:var(--bg);padding:14px 20px}dialog::backdrop{background:#27243c6b}dialog header{display:flex;justify-content:space-between;align-items:center;margin:0 0 8px;gap:6px}h2{margin:0}.poses{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}.pose{display:grid;justify-items:center;gap:3px;padding:3px 0;border-color:transparent;white-space:nowrap}@media(max-width:725px){.poses{grid-template-columns:repeat(4,minmax(0,1fr))}}@media(max-width:425px){.poses{grid-template-columns:repeat(3,minmax(0,1fr))}.index{grid-template-columns:repeat(3,1fr)}}@media(prefers-color-scheme:dark){:root{--ink:#ede8f4;--sub:#c5bed2;--line:#494359;--hot:#302942;--bg:#201e2b}}
+</style>
+<main><header><h1>BuddyDesk 像素角色图鉴</h1><p>__SUMMARY__。点角色可看七种动作。</p></header><div class="filters" aria-label="筛选角色"><button data-cat="全部" aria-pressed="true">全部</button><button data-cat="动物" aria-pressed="false">动物</button><button data-cat="水果" aria-pressed="false">水果</button><button data-cat="食物" aria-pressed="false">食物</button><button data-cat="人物" aria-pressed="false">人物</button><input type="search" placeholder="搜角色名" aria-label="搜索角色"></div><p id="total" aria-live="polite"></p><div class="index"></div></main>
+<dialog aria-labelledby="name"><header><h2 id="name"></h2><button id="close" type="button">关闭</button></header><div class="poses"></div><p>点任意动作重播，只有「运行中」会循环。</p></dialog>
+<script>
+'use strict';
+const pets=__PAYLOAD__;
+const grid=document.querySelector('.index'), dialog=document.querySelector('dialog'), poses=document.querySelector('.poses'), input=document.querySelector('input'),nameBanner=document.querySelector('#name'),stat=document.querySelector('#total'),filters=[...document.querySelectorAll('[data-cat]')],media=matchMedia('(prefers-reduced-motion: reduce)');
+let cat='全部', active=[];
+function tile(p){const b=document.createElement('button'),i=document.createElement('img'),n=document.createElement('span');
+ b.className='tile';b.type='button';i.loading='lazy';i.alt='';i.src=p.thumb;n.textContent=p.name;b.append(i,n);b.addEventListener('click',()=>open(p));return b;}
+function render(){const q=input.value.trim().toLowerCase();const visible=pets.filter(p=>(cat==='全部'||cat===p.cat)&&(!q||p.name.includes(q)||p.id.includes(q)));grid.replaceChildren(...visible.map(tile));stat.textContent=visible.length?'显示 '+visible.length+' / '+pets.length+' 个':'没有匹配的角色';}
+function cleanup(){active.forEach(a=>a.stop());active=[];poses.replaceChildren()}
+function open(p){cleanup();if(!dialog.open)dialog.showModal();nameBanner.textContent=p.name+' · '+p.cat;
+ for(const k of p.states){
+  const b=document.createElement('button'),c=document.createElement('canvas'),l=document.createElement('span');b.type='button';b.className='pose';c.width=44;c.height=38;c.setAttribute('aria-hidden','true');l.textContent=k.label;b.append(c,l);poses.append(b);
+  const ctx=c.getContext('2d'),img=new Image();ctx.imageSmoothingEnabled=false;let loaded=false,timer=null,i=k.holdFrame,activeCard=true;
+  const draw=()=>{if(!loaded||!activeCard)return;ctx.clearRect(0,0,44,38);ctx.drawImage(img,i*44,0,44,38,0,0,44,38)};
+  const hold=()=>{clearTimeout(timer);timer=null;i=k.holdFrame;draw()};
+  function play(){hold();if(media.matches||document.hidden||!activeCard||!loaded)return;i=0;draw();function step(){if(!activeCard||document.hidden||media.matches){hold();return}if(!k.loop&&i+1===k.frameCount){hold();return}i=(i+1)%k.frameCount;draw();timer=setTimeout(step,k.durationsMs[i]);}timer=setTimeout(step,k.durationsMs[i]);}
+  active.push({stop(){activeCard=false;hold()},sync(){if(k.loop)play();else hold()}});
+  b.addEventListener('click',play);img.onload=()=>{loaded=true;if(k.loop)play();else hold()};img.src=k.image;
+ }
+}
+dialog.addEventListener('close',cleanup);document.querySelector('#close').addEventListener('click',()=>dialog.close());for(const b of filters)b.addEventListener('click',()=>{cat=b.dataset.cat;filters.forEach(f=>f.setAttribute('aria-pressed',String(f===b)));render()});input.addEventListener('input',render);
+media.addEventListener('change',()=>active.forEach(a=>a.sync()));document.addEventListener('visibilitychange',()=>active.forEach(a=>a.sync()));render();
+</script></html>

@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "id": "office-person",
+  "displayName": "像素小人",
+  "category": "人物",
+  "frameSize": {
+    "width": 44,
+    "height": 38
+  },
+  "anchor": {
+    "x": 16,
+    "y": 34
+  },
+  "layout": "horizontal",
+  "states": {
+    "planning": {
+      "sheet": "planning.png",
+      "frameCount": 3,
+      "durationsMs": [
+        260,
+        260,
+        120
+      ],
+      "holdFrame": 2,
+      "loop": false
+    },
+    "running": {
+      "sheet": "running.png",
+      "frameCount": 4,
+      "durationsMs": [
+        150,
+        150,
+        150,
+        150
+      ],
+      "holdFrame": 3,
+      "loop": true
+    },
+    "waiting": {
+      "sheet": "waiting.png",
+      "frameCount": 3,
+      "durationsMs": [
+        190,
+        230,
+        120
+      ],
+      "holdFrame": 2,
+      "loop": false
+    },
+    "completed": {
+      "sheet": "completed.png",
+      "frameCount": 5,
+      "durationsMs": [
+        160,
+        165,
+        135,
+        220,
+        120
+      ],
+      "holdFrame": 4,
+      "loop": false
+    },
+    "failed": {
+      "sheet": "failed.png",
+      "frameCount": 3,
+      "durationsMs": [
+        170,
+        220,
+        120
+      ],
+      "holdFrame": 2,
+      "loop": false
+    },
+    "stopped": {
+      "sheet": "stopped.png",
+      "frameCount": 3,
+      "durationsMs": [
+        210,
+        250,
+        120
+      ],
+      "holdFrame": 2,
+      "loop": false
+    },
+    "unknown": {
+      "sheet": "unknown.png",
+      "frameCount": 3,
+      "durationsMs": [
+        270,
+        260,
+        120
+      ],
+      "holdFrame": 2,
+      "loop": false
+    }
+  },
+  "variants": {
+    "completedUnread": {
+      "sheet": "completed-unread.png",
+      "frameCount": 4,
+      "durationsMs": [
+        150,
+        160,
+        180,
+        120
+      ],
+      "holdFrame": 3,
+      "loop": false
+    }
+  }
+}

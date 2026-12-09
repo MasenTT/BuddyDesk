@@ -1,0 +1,149 @@
+动物
+cat|猫|ad9ad2|665184|E|m cat
+corgi|柯基|de9b54|915035|E|m dog
+panda|熊猫|f2e7d1|474351|E|m panda
+fox|狐狸|ed9754|a65d39|T|m fox
+rabbit|兔子|e3e2ed|857995|E|m bunny
+bear|棕熊|b9805f|6b4652|E|m bear
+polar-bear|北极熊|eef0e8|8799ab|E|m bear
+koala|考拉|a5b4c9|626d8d|E|m koala
+tiger|老虎|ebac50|845142|E|m tiger
+lion|狮子|eac06d|ac6941|E|m lion
+leopard|豹子|e2b767|775346|E|m spots
+wolf|狼|a5aebf|5b6682|T|m wolf
+raccoon|浣熊|aaa2bd|61566f|E|m mask
+red-panda|小熊猫|d67d5c|a65a48|E|m red
+otter|水獭|b88e70|72556a|E|m otter
+capybara|卡皮巴拉|bd916a|805f59|B|m capy
+hamster|仓鼠|e5ae76|ad7651|E|m hamster
+squirrel|松鼠|d18d68|925852|E|m squirrel
+hedgehog|刺猬|e0c1a1|76556e|E|m hedgehog
+deer|鹿|d9a57c|94635e|E|m deer
+giraffe|长颈鹿|efca70|af7950|R|m giraffe
+elephant|大象|a8bace|6d84a7|E|m elephant
+hippo|河马|bca7c7|806892|B|m hippo
+pig|小猪|eda8ae|bd6d82|E|m pig
+cow|奶牛|f2e5d6|51485c|E|m cow
+sheep|绵羊|f5e6d8|7e667b|E|m sheep
+alpaca|羊驼|f1d7af|a78366|R|m alpaca
+monkey|猴子|b58b68|7d5550|E|m monkey
+frog|青蛙|95cb8a|52856c|B|m frog
+axolotl|蝾螈|efb3c5|c37699|B|m axolotl
+penguin|企鹅|647797|344866|R|m penguin
+owl|猫头鹰|b793b4|765984|E|m owl
+duck|小鸭|f0cf63|d49453|E|m duck
+chick|小鸡|f4dc7c|d3a05c|E|m chick
+turtle|乌龟|96bd85|668556|E|m turtle
+octopus|章鱼|dd98b3|9c6a99|E|m octopus
+水果
+apple|红苹果|e27479|a14958|A|m apple
+green-apple|青苹果|a6ca78|6d9c61|A|m greenapple
+pear|雪梨|decc82|ac9557|P|m pear
+asian-pear|香梨|cda068|8e6748|P|m asianpear
+banana|香蕉|f0d372|bb9850|C|m banana
+orange|橙子|efa45c|ba713e|E|m orange
+tangerine|橘子|ee9758|ae563d|S|m tangerine
+lemon|柠檬|f4df77|b6a25c|L|m lemon
+lime|青柠|a1c77a|678d57|L|m lime
+grapefruit|西柚|ee9b99|ab5e71|E|m grapefruit
+strawberry|草莓|e8828d|a75165|T|m strawberry
+blueberry|蓝莓|9498dc|585f9e|E|m blueberry
+raspberry|树莓|dd8bb2|9e527c|T|m raspberry
+blackberry|黑莓|8c7da8|57476f|T|m blackberry
+grapes|葡萄|ad95d0|775eab|T|m grapes
+muscat|青提|b7d583|7c9d60|T|m muscat
+watermelon|西瓜|eb8c98|74aa75|W|m watermelon
+cantaloupe|哈密瓜|efb383|a27b56|W|m cantaloupe
+pineapple|菠萝|edc36c|ac8350|R|m pineapple
+mango|芒果|edab61|be6e56|D|m mango
+peach|桃子|edaaa1|c77b83|A|m peach
+plum|李子|a8a0cd|6d669b|E|m plum
+cherry|樱桃|de7e98|a64e72|Q|m cherry
+kiwi|猕猴桃|a9c880|7f624e|E|m kiwi
+dragon-fruit|火龙果|ed8ab1|b0547e|D|m dragon
+pomegranate|石榴|d87b88|9a516a|E|m pomegranate
+lychee|荔枝|edada5|b9737e|E|m lychee
+longan|桂圆|d6b38c|a98669|E|m longan
+coconut|椰子|a78673|775a5e|E|m coconut
+avocado|牛油果|b6c881|69895c|P|m avocado
+fig|无花果|b59ac1|886383|P|m fig
+persimmon|柿子|eaa064|b86b48|S|m persimmon
+yangmei|杨梅|ce596e|8f374c|E|m:yangmei
+loquat|枇杷|f2b968|ad7750|P|m:loquat
+mangosteen|山竹|8d5f9c|5c3469|E|m:mangosteen
+starfruit|杨桃|e7c55e|a88b39|E|m:starfruit
+
+食物
+toast|吐司|efd4a0|a9775d|B|m toast
+croissant|可颂|e4ad6f|a67752|C|m croissant
+baguette|法棍|e7ad69|a77455|J|m baguette
+bao|包子|efe5d2|a99484|E|m bao
+dumpling|饺子|ecdcc0|a58a72|G|m dumpling
+shumai|烧卖|edc481|a67c51|U|m shumai
+onigiri|饭团|f2e9db|535a63|V|m onigiri
+sushi|寿司|f3dabb|696778|B|m sushi
+rice-ball|紫米团|bfabd1|746487|E|m purple
+noodles|拉面|e4bd83|b1685e|U|m noodles
+hot-pot|火锅|e6a08a|996d70|U|m hotpot
+fried-rice|炒饭|e6be82|ab785d|U|m friedrice
+pizza|披萨|edb16c|a66f54|V|m pizza
+burger|汉堡|e1a669|a86e4d|B|m burger
+sandwich|三明治|e8c789|aa825d|V|m sandwich
+fries|薯条|ecc576|bc6d65|U|m fries
+taco|塔可|e2b572|a37c58|G|m taco
+egg|煎蛋|f1e8d5|a89285|D|m egg
+omelet|蛋包饭|edc472|ad8057|E|m omelet
+bubble-tea|珍珠奶茶|d9ad92|987587|U|m boba
+milk|牛奶盒|eeece8|8aabd3|B|m milk
+juice|果汁盒|eeb283|a66b6a|B|m juice
+cupcake|纸杯蛋糕|e9a9b5|a77491|U|m cupcake
+cake|草莓蛋糕|eed9c4|ac7d85|B|m cake
+donut|甜甜圈|e4a4bf|a7708e|E|m donut
+ice-cream|甜筒|ebabbf|a97972|K|m icecream
+popsicle|冰棒|a3c5d8|6d96ae|R|m popsicle
+cookie|曲奇|d6ac7d|997059|E|m cookie
+mooncake|月饼|dca779|a06b55|B|m mooncake
+mochi|麻薯|d7aaca|9b7197|E|m mochi
+pudding|布丁|edc686|a67c61|U|m pudding
+chocolate|巧克力|b88673|785167|B|m chocolate
+zongzi|粽子|8fa85d|53663d|V|m:zongzi
+flowerroll|花卷|ecd2aa|bd9478|S|m:flowerroll
+oden|关东煮|cf9267|794e47|G|m:oden
+eggtart|蛋挞|e2a05b|9b663f|U|m:eggtart
+
+人物
+pun-kong|孔夫籽|f1bc8e|366f77|scholar|m:h0
+pun-zhuang|庄籽|dca67e|497b5f|bun|m:h1
+pun-li|李白糖|d18f6d|4a6b98|top|m:h2
+pun-du|杜甫饼|f6c5a2|47766c|beret|m:h3
+pun-su|苏东坡肉|b67258|376298|beanie|m:h4
+pun-wang|王维他命|edb38e|755992|visor|m:h5
+pun-einstein|爱因斯毯|e2a77e|70618e|hood|m:h6
+pun-newton|牛炖|f1bc8e|694b68|quiff|m:h7
+pun-da-vinci|达芬奇异果|dca67e|a4535c|headband|m:h8
+pun-beethoven|贝多芬芳|d18f6d|95573d|earmuff|m:h9
+pun-shakespeare|莎士比鸭|f6c5a2|607e39|crown|m:h10
+pun-galileo|伽利略懂|b67258|366f77|goggles|m:h11
+pun-curie|居里厘|edb38e|497b5f|scarf|m:h12
+pun-debussy|德彪茜茶|e2a77e|4a6b98|round|m:h13
+pun-key|肖邦我一下|f1bc8e|47766c|bow|m:h14
+pun-yang|杨万里路|dca67e|376298|cap|m:h15
+pun-luban|鲁搬|d18f6d|755992|helmet|m:h16
+hero-ticket|周杰轮|f6c5a2|37779b|cap|m:h17
+hero-mechanic|林俊洁|b67258|457a78|visor|m:h18
+hero-glass|陈奕讯|edb38e|a4535c|earmuff|m:h19
+hero-cloud|张学柚|e2a77e|9a6d3e|beret|m:h20
+hero-bell|刘德花|f1bc8e|7a704b|top|m:h21
+hero-shell|周星池|dca67e|376588|quiff|m:h22
+hero-pin|橙龙|d18f6d|c37942|headband|m:h23
+hero-spark|李莲结|f6c5a2|558972|bun|m:h24
+hero-bead|郭富橙|b67258|876144|round|m:h25
+hero-ribbon|梨鸣|edb38e|798145|scholar|m:h26
+hero-petal|王飞|e2a77e|73679a|bow|m:h27
+hero-anchor|孙燕子|f1bc8e|47758d|scarf|m:h28
+hero-badge|张惠莓|dca67e|80526f|beanie|m:h29
+hero-dial|张勺涵|d18f6d|9b614f|beret|m:h30
+hero-thread|菜衣林|f6c5a2|5c8049|hood|m:h31
+hero-tag|邓紫旗|b67258|664b94|goggles|m:h32
+hero-lantern|梁静如意|edb38e|8b5863|crown|m:h33
+hero-wrench|王心铃|e2a77e|4f8087|cap|m:h34

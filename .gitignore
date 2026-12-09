@@ -15,3 +15,7 @@
 *.app/
 .env
 .env.*
+/ui-check/
+/pack/
+*.orig
+*.rej

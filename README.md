@@ -1,28 +1,37 @@
 # BuddyDesk
 
-适用于 Apple Silicon Mac 的 WorkBuddy 会话看板。它在本机按实例 A / B / C 查看会话，按时间和执行状态筛选，聚合同一定时任务的多次运行，并定位到对应的 WorkBuddy 会话。
+BuddyDesk 是 Apple 芯片 Mac 上的 WorkBuddy 会话看板。会话按实例和时间段展示；同一定时任务的运行可以叠放。状态、未读和分组从各自的数据源读取。
 
-当前正式版：**0.6.1**。读取 WorkBuddy 的本地未读标记，确认同一版内容的未读清除后才显示「已读」。后台自动同步，界面没有手动刷新按钮或转圈。本仓库不包含真实会话、数据库、日志、账号或安装包。尚在确认中的阅读样式和定时任务计数开关没有合入。
+当前版本：**0.6.20**。
 
-## 构建和运行
+## 首次运行和多实例
 
-需要 Apple Silicon、macOS 13 或更新版本，以及 Xcode Command Line Tools。无需第三方依赖。
+1. 在本机安装并打开 WorkBuddy 至少一次。
+2. 打开 BuddyDesk：它先识别当前 macOS 用户的标准目录 `~/.workbuddy`，同时检查已知的 `~/.workbuddy-b`、`~/.workbuddy-c`。不扫描整台电脑。
+3. 如果有自定义目录或更多实例，点齿轮进入「WorkBuddy 数据目录」，添加或配置实例，选择同时包含 `workbuddy.db` 和 `projects` 的目录。同一个数据目录不能重复绑定。
+4. 这也是查找缺失目录、权限和格式问题的地方。没有可用目录时，先打开 WorkBuddy 或手动选择数据目录。
+
+「显示定时任务」只管看板显示；「未读统计包含定时任务」只管未读合计，不修改卡片上的阅读标记。早期会话只在 WorkBuddy 有明确终态记录且能与最新一轮内容对应时补齐为历史状态；证据不足仍标为未知。
+
+BuddyDesk 不修改 WorkBuddy 数据。点击会话，只向身份已核验的对应 WorkBuddy 进程定位；没有足够证据时不使用其他实例代替。首次跳转可能需要 macOS 的自动化授权。
+
+## 构建与测试
+
+Apple 芯片 Mac、macOS 13+，安装 Xcode Command Line Tools。不需要第三方依赖。
 
 ```sh
 ./scripts/build.sh
 open dist/BuddyDesk.app
-```
-
-运行本地测试（只使用合成数据，不写入真实 WorkBuddy 记录）：
-
-```sh
 ./scripts/test.sh
 ```
 
+构建脚本输出本机测试用的临时签名应用，不是已公证的对外安装包。测试使用合成会话与临时数据库，不修改实际 WorkBuddy 目录。
+
 ## 工程结构
 
-- `Sources/BuddyDesk/main.swift`：界面、本地状态读取、实例定位、测试入口。
-- `Resources/`：macOS 应用清单及应用图标。
-- `scripts/`：构建与测试脚本。
+- `Sources/BuddyDesk/main.swift`：看板、数据读取、实例设置、定位和回归入口。
+- `Resources/`：应用图标、清单与像素角色。人物、动物、水果、食物各 36 个，共 144 个角色。
+- `scripts/`：构建与测试。
+- [像素角色生成器](tools/pixel-characters/README.md)及[资源规范](docs/PixelCharacters-v1.md)。
 
-BuddyDesk 仅读取 WorkBuddy 本地文件和会话标记，不修改其数据库。跳转只向已核验的对应实例发出定位请求。首次使用跳转时，macOS 可能要求授权 Apple Events。对无法确认的执行或阅读状态，不做猜测。
+仓库不含真实会话、数据库、日志、账号、用户偏好或发行安装包。
