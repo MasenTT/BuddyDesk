@@ -56,5 +56,17 @@ try {
  }
  Get-FileHash -LiteralPath $setup -Algorithm SHA256
 } finally {
- Remove-Item -LiteralPath $work -Recurse -Force
+ # Inno may finish deleting a temp file just after its launcher exits.
+ # Cleanup must not overwrite a confirmed install/launch/uninstall result.
+ for ($attempt = 0; $attempt -lt 4; $attempt++) {
+  if (!(Test-Path -LiteralPath $work)) { break }
+  try {
+   Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Stop
+   break
+  } catch {
+   if (!(Test-Path -LiteralPath $work)) { break }
+   if ($attempt -eq 3) { Write-Warning 'Some temporary build files remain in this runner'; break }
+   Start-Sleep -Milliseconds 350
+  }
+ }
 }

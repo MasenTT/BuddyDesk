@@ -78,7 +78,7 @@ jobs:
             $hash = (Get-FileHash -LiteralPath (Join-Path $package $name) -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $name"
           }
-          $hashes | Set-Content -LiteralPath (Join-Path $package 'SHA256SUMS-Windows.txt') -Encoding ascii
+          [IO.File]::WriteAllText((Join-Path $package 'SHA256SUMS-Windows.txt'), (($hashes -join [char]10)+[char]10), [Text.Encoding]::ASCII)
           Copy-Item -LiteralPath release-notes.md -Destination $package
       - name: Stage validated release packages
         if: github.ref == 'refs/tags/v0.2.0-windows'
