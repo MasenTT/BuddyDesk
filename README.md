@@ -4,6 +4,26 @@ BuddyDesk 是 Apple 芯片 Mac 上的 WorkBuddy 会话看板。会话按实例�
 
 当前版本：**0.6.21**。
 
+## 界面预览
+
+以下截图来自 BuddyDesk 0.6.21，使用合成演示数据，不包含真实会话。
+
+### 主看板 · 浅色
+
+按实例和时间段浏览会话。卡片上的颜色表示任务状态，底部优先显示分组名称。
+
+![BuddyDesk 浅色主看板，展示实例标签、状态筛选、时间分区和会话卡片](docs/screenshots/board-light.png)
+
+### 主看板 · 深色
+
+![BuddyDesk 深色主看板，展示相同的实例和会话布局](docs/screenshots/board-dark.png)
+
+### 像素角色 · 已读与未读
+
+已完成但未读时，角色举手提醒；读过后恢复普通完成姿势。
+
+![像素小人、猫咪和巧克力角色的未读举手与已读姿势对照](docs/screenshots/completed-read-states.png)
+
 ## 首次运行和多实例
 
 1. 在本机安装并打开 WorkBuddy 至少一次。
