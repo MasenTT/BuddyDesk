@@ -1,7 +1,7 @@
 {
   "name": "buddydesk-windows",
   "productName": "BuddyDesk",
-  "version": "0.2.0",
+  "version": "0.6.22",
   "description": "BuddyDesk for Windows (preview)",
   "main": "main.cjs",
   "private": true,

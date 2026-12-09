@@ -2,16 +2,33 @@
 
 BuddyDesk 是 WorkBuddy 的本地会话看板。按实例和时间段查看会话、执行状态及未读；同一定时任务的多次运行可以叠放。应用不上传 WorkBuddy 数据，也不将会话标为已读。
 
+## 和原生 WorkBuddy 有什么区别？
+
+**WorkBuddy 用来执行任务，BuddyDesk 用来看全局。** BuddyDesk 是一个只读看板，不替代 WorkBuddy，也不运行、停止或修改任务。
+
+| 场景 | 原生 WorkBuddy | BuddyDesk |
+| --- | --- | --- |
+| 同时使用多个实例 | 在对应客户端中执行任务、查看对话原文 | 在同一看板切换实例，各标签显示运行中、已完成、待处理数量 |
+| 快速找最近的任务 | 回到会话列表查找 | 按时间段展开，再按状态筛选；卡片优先显示分组 |
+| 定时任务跑了很多次 | 打开任务会话查看运行内容 | 同一定时任务的多次运行可叠放，少占看板空间 |
+| 想知道哪些结果还没看 | 在 WorkBuddy 打开并阅读 | 读取 WorkBuddy 的未读证据、显示提醒，不自行标记已读 |
+
+只用一个实例、主要是执行和聊天的话，直接用 WorkBuddy 就够了。同时盯多个实例、多个定时任务时，BuddyDesk 的价值最大。macOS 可从卡片定位到已核实的 WorkBuddy 实例；Windows 预览版暂不启用真实精准跳转。
+
 ## 下载
+
+[统一下载：BuddyDesk v0.6.22](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.6.22)。同一发布页按平台选择文件，不再分开下载。
 
 | 平台 | 当前版本 | 安装包 |
 | --- | --- | --- |
-| macOS（Apple 芯片，macOS 13+） | 0.6.22 | [macOS Release](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.6.22-macos) · DMG |
-| Windows x64 | 0.2.0 预览 | [Windows Release](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.2.0-windows) · EXE 安装包、便携 ZIP |
+| macOS（Apple 芯片，macOS 13+） | 0.6.22 | DMG |
+| Windows x64 | 0.6.22 预览 | EXE 安装包、便携 ZIP |
 
 macOS 使用临时签名，未做 Apple 公证；Windows 安装包未作代码签名，两者都不是商店发布版。各版本的 SHA-256 校验文件随包提供。
 
 Windows 版已在 GitHub Actions 的 Windows x64 环境通过 34 项合成测试和便携包启动检查。尚未与真实 WorkBuddy 客户端联调，精准跳转默认关闭，真实已读同步及一秒内更新未验收。见 [Windows 说明](windows/README.md)和[验收报告](https://github.com/MasenTT/BuddyDesk/actions/runs/48333620501)。
+
+旧下载仍有效：[macOS 0.6.22 历史发布](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.6.22-macos) · [Windows 0.2.0 历史发布](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.2.0-windows)。
 
 ## macOS 界面预览
 

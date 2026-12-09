@@ -22,6 +22,7 @@ async function finish(app,window,ci,details){
     }
     await waitFor(()=>document.querySelector('#board article'));
     requireResult(document.querySelectorAll('#instances .instance').length===2,'two demo instances');
+    requireResult(document.querySelector('.badge')?.textContent.includes('0.6.22'),'visible version matches 0.6.22');
     const first=document.querySelector('#instances .instance[aria-pressed=true]');
     requireResult(first.textContent.includes('演示 A'),'demo A loaded');
     document.querySelectorAll('#instances .instance')[1].querySelector('.stats').click();
@@ -39,8 +40,8 @@ async function finish(app,window,ci,details){
     requireResult((await window.buddy.sources()).length===0,'no WorkBuddy sources accessed');
     return {instances:true,stack:true,storedTheme:true,noWorkBuddy:true};
   }.toString()+')()');
-  if(process.platform!=='win32'||process.arch!=='x64'||details.sourceCount!==0)throw new Error('Unexpected runtime architecture or sources');
-  await fsp.writeFile(ci.report,JSON.stringify({ok:true,platform:process.platform,arch:process.arch,electron:process.versions.electron,...exercises,trayCreated:details.trayCreated},null,2));
+  if(process.platform!=='win32'||process.arch!=='x64'||app.getVersion()!=='0.6.22'||details.sourceCount!==0)throw new Error('Unexpected runtime architecture or sources');
+  await fsp.writeFile(ci.report,JSON.stringify({ok:true,platform:process.platform,arch:process.arch,electron:process.versions.electron,appVersion:app.getVersion(),...exercises,trayCreated:details.trayCreated},null,2));
   app.exit(0);
 }
 module.exports={prepare,finish,failed};

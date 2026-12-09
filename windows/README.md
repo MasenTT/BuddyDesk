@@ -1,10 +1,10 @@
-# BuddyDesk Windows 0.2.0
+# BuddyDesk Windows 0.6.22
 
 独立的 Windows x64 便携版，不替换 macOS 版。Windows x64 云端 CI 已启动打包后的程序并运行合成数据；没有与真实 WorkBuddy 桌面客户端联调。
 
 ## 使用
 
-1. 将 BuddyDesk-Windows-0.2.0-x64.zip 完整解压，打开 BuddyDesk.exe；不要只移动 EXE。
+1. 将 BuddyDesk-Windows-0.6.22-x64.zip 完整解压，打开 BuddyDesk.exe；不要只移动 EXE。
 2. 没有兼容目录时默认进入演示看板；也可以运行 BuddyDesk.exe --demo-only，强制整个进程不发现 WorkBuddy、不连接本机数据目录。
 3. 正常模式的「设置 → WorkBuddy 数据目录」可以添加同时包含 workbuddy.db 和 projects 的目录。自动探测只检查用户目录与 AppData 中的有限候选位置，不扫描磁盘，不把未验证路径算成实例。可重命名，解除自定义绑定不会删除 WorkBuddy 文件。
 4. 状态区的实例名称、数字和留白都可点击。任务卡顶部是执行状态，底部是已核实的分组或工作目录。角色单击尝试定位，双击打开角色选择；在同一已核实分组内选择会一起更新。

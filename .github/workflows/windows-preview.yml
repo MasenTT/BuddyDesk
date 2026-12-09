@@ -2,7 +2,7 @@ name: BuddyDesk Windows x64 preview
 on:
   push:
     branches: [windows-preview]
-    tags: [v0.2.0-windows]
+    tags: [v0.6.22]
     paths: ['windows/**', '.github/workflows/windows-preview.yml']
   workflow_dispatch:
 
@@ -44,11 +44,11 @@ jobs:
       - name: Build Windows x64 portable package
         run: |
           .\pack-windows.ps1 -Output (Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist') | Tee-Object -FilePath reports\package.txt
-          $zip = Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist\BuddyDesk-Windows-0.2.0-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist\BuddyDesk-Windows-0.6.22-x64.zip'
           if (!(Test-Path -LiteralPath $zip)) { throw 'No portable ZIP produced' }
       - name: Launch the actual EXE using synthetic demo data
         run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist\BuddyDesk-Windows-0.2.0-x64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist\BuddyDesk-Windows-0.6.22-x64.zip'
           $out = Join-Path $env:RUNNER_TEMP 'BuddyDesk-launch'
           Expand-Archive -LiteralPath $zip -DestinationPath $out
           $exe = Join-Path $out 'BuddyDesk-Windows-x64\BuddyDesk.exe'
@@ -61,19 +61,19 @@ jobs:
           if (!(Test-Path -LiteralPath $env:BUDDYDESK_SMOKE_REPORT)) { throw "Missing app smoke report, exit code $($app.ExitCode)" }
           $report = Get-Content -LiteralPath $env:BUDDYDESK_SMOKE_REPORT -Raw | ConvertFrom-Json
           $report | ConvertTo-Json
-          if ($app.ExitCode -ne 0 -or !$report.ok -or $report.arch -ne 'x64' -or !$report.noWorkBuddy) {
+          if ($app.ExitCode -ne 0 -or !$report.ok -or $report.arch -ne 'x64' -or $report.appVersion -ne '0.6.22' -or !$report.noWorkBuddy) {
             throw 'Portable app launch check failed'
           }
       - name: Build, install, launch and uninstall the Windows installer
         run: |
           $package = Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist'
-          $zip = Join-Path $package 'BuddyDesk-Windows-0.2.0-x64.zip'
+          $zip = Join-Path $package 'BuddyDesk-Windows-0.6.22-x64.zip'
           .\installer-windows.ps1 -PortableZip $zip -Output $package -Verify -ReportDirectory (Resolve-Path reports).Path
       - name: Prepare validated tag assets
-        if: github.ref == 'refs/tags/v0.2.0-windows'
+        if: github.ref == 'refs/tags/v0.6.22'
         run: |
           $package = Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist'
-          $assets = @('BuddyDesk-Windows-0.2.0-x64-Setup.exe', 'BuddyDesk-Windows-0.2.0-x64.zip')
+          $assets = @('BuddyDesk-Windows-0.6.22-x64-Setup.exe', 'BuddyDesk-Windows-0.6.22-x64.zip')
           $hashes = foreach ($name in $assets) {
             $hash = (Get-FileHash -LiteralPath (Join-Path $package $name) -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $name"
@@ -81,7 +81,7 @@ jobs:
           [IO.File]::WriteAllText((Join-Path $package 'SHA256SUMS-Windows.txt'), (($hashes -join [char]10)+[char]10), [Text.Encoding]::ASCII)
           Copy-Item -LiteralPath release-notes.md -Destination $package
       - name: Stage validated release packages
-        if: github.ref == 'refs/tags/v0.2.0-windows'
+        if: github.ref == 'refs/tags/v0.6.22'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: buddydesk-windows-release
@@ -98,7 +98,7 @@ jobs:
           retention-days: 5
 
   publish_windows:
-    if: github.repository == 'MasenTT/BuddyDesk' && github.ref == 'refs/tags/v0.2.0-windows' && github.event.repository.private == false
+    if: github.repository == 'MasenTT/BuddyDesk' && github.ref == 'refs/tags/v0.6.22' && github.event.repository.private == false
     needs: simulate
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -110,7 +110,7 @@ jobs:
         with:
           name: buddydesk-windows-release
           path: release
-      - name: Publish the tagged Windows prerelease
+      - name: Publish both platforms under the shared version
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -119,6 +119,10 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = public
           cd release
           sha256sum -c SHA256SUMS-Windows.txt
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
-            --title "BuddyDesk 0.2.0 · Windows x64 预览" --notes-file release-notes.md \
-            BuddyDesk-Windows-0.2.0-x64-Setup.exe BuddyDesk-Windows-0.2.0-x64.zip SHA256SUMS-Windows.txt
+          gh release download v0.6.22-macos --repo "$GITHUB_REPOSITORY" --pattern 'BuddyDesk-0.6.22-macOS-arm64.dmg' --pattern 'SHA256SUMS-macOS.txt'
+          printf 'c8b6de48d6e933336a88f6e6e297b52d2d1c236d9b65e4acf663ca03ca185f31  BuddyDesk-0.6.22-macOS-arm64.dmg\n' | sha256sum -c -
+          sha256sum -c SHA256SUMS-macOS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --title "BuddyDesk v0.6.22 · macOS + Windows 预览" --notes-file release-notes.md \
+            BuddyDesk-Windows-0.6.22-x64-Setup.exe BuddyDesk-Windows-0.6.22-x64.zip SHA256SUMS-Windows.txt \
+            BuddyDesk-0.6.22-macOS-arm64.dmg SHA256SUMS-macOS.txt
