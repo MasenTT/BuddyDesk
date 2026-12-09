@@ -88,16 +88,47 @@ enum NativeSessionCredits {
     static func load(_ url:URL,ids:Set<String>)->[String:Decimal] {
         guard !ids.isEmpty else {return [:]}
         let p=url.path, walPath=p+"-wal", journalPath=p+"-journal"
-        guard let stamp=Schedules.stamp(p) else {return [:]}
+        let maxSnapshotBytes:Int64=128*1024*1024
+        guard let stamp=Schedules.stamp(p), stamp.bytes>0, stamp.bytes<=maxSnapshotBytes,
+              Schedules.absent(journalPath) else {return [:]}
         let wal=Schedules.stamp(walPath)
-        if wal != nil && Schedules.stamp(p+"-shm") != nil,
-           let rows=read(url.absoluteString+"?mode=ro",ids:ids),
-           let after=Schedules.stamp(p),after.dev==stamp.dev,after.ino==stamp.ino {return rows}
-        guard (wal?.bytes==0 || (wal==nil && Schedules.absent(walPath))), Schedules.absent(journalPath),
-              let rows=read(url.absoluteString+"?mode=ro&immutable=1",ids:ids),
-              Schedules.stamp(p)==stamp, Schedules.stamp(walPath)==wal,
+        guard wal.map({$0.bytes>=0 && $0.bytes<=maxSnapshotBytes-stamp.bytes}) ?? Schedules.absent(walPath) else {return [:]}
+
+        // Never open a WorkBuddy database with this reader, even with read-only flags:
+        // SQLite may create shared-memory files. Clone verified regular files into a
+        // private directory on APFS; use a bounded local copy if cloning is unavailable.
+        let fm=FileManager.default
+        let temporary=fm.temporaryDirectory.appendingPathComponent("BuddyDesk-CreditSnapshot-"+UUID().uuidString,isDirectory:true)
+        guard (try? fm.createDirectory(at:temporary,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])) != nil else {return [:]}
+        defer {try? fm.removeItem(at:temporary)}
+        let copy=temporary.appendingPathComponent("workbuddy.db")
+        func verifiedCopy(_ src:URL,_ dst:URL,expected:Schedules.Stamp)->Bool {
+            if clonefile(src.path,dst.path,0) != 0 {
+                // Copy at most the source fingerprint's expected byte count using bounded chunks.
+                guard fm.createFile(atPath:dst.path,contents:nil,attributes:[.posixPermissions:0o600]),
+                      let reader=try? FileHandle(forReadingFrom:src) else {return false}
+                defer {try? reader.close()}
+                guard let writer=try? FileHandle(forWritingTo:dst) else {return false}
+                defer {try? writer.close()}
+                var remaining=expected.bytes
+                do {
+                    while remaining>0 {
+                        guard let data=try reader.read(upToCount:Int(min(remaining,1_048_576))),!data.isEmpty else {return false}
+                        try writer.write(contentsOf:data)
+                        remaining-=Int64(data.count)
+                    }
+                } catch {return false}
+            }
+            return Schedules.stamp(dst.path)?.bytes==expected.bytes
+        }
+        guard verifiedCopy(url,copy,expected:stamp) else {return [:]}
+        if let wal,wal.bytes>0 {
+            guard verifiedCopy(URL(fileURLWithPath:walPath),URL(fileURLWithPath:copy.path+"-wal"),expected:wal) else {return [:]}
+        }
+        guard Schedules.stamp(p)==stamp, Schedules.stamp(walPath)==wal,
               (wal != nil || Schedules.absent(walPath)), Schedules.absent(journalPath) else {return [:]}
-        return rows
+        let suffix=(wal?.bytes ?? 0)>0 ? "?mode=ro" : "?mode=ro&immutable=1"
+        return read(copy.absoluteString+suffix,ids:ids) ?? [:]
     }
 
     private static func read(_ uri:String,ids:Set<String>)->[String:Decimal]? {
@@ -3154,13 +3185,21 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
               "native billing changes are visible while source WAL is active")
         execute("UPDATE session_usage SET credit_json=NULL WHERE session_id='one';")
         check(NativeSessionCredits.load(creditDB,ids:["one"]).isEmpty,"unavailable data does not reuse an older total")
-        execute("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")
         check(sqlite3_close(writer)==SQLITE_OK,"close synthetic billing database")
-        check(!FileManager.default.fileExists(atPath:creditDB.path+"-wal") &&
-              !FileManager.default.fileExists(atPath:creditDB.path+"-shm") &&
-              NativeSessionCredits.load(creditDB,ids:["zero"])==["zero":Decimal.zero] &&
-              !FileManager.default.fileExists(atPath:creditDB.path+"-wal") &&
-              !FileManager.default.fileExists(atPath:creditDB.path+"-shm"),
+        let immutableDB=creditTmp.appendingPathComponent("immutable.db")
+        writer=nil
+        check(sqlite3_open(immutableDB.path,&writer)==SQLITE_OK,"open independent no-WAL billing fixture")
+        execute("""
+            PRAGMA journal_mode=DELETE;
+            CREATE TABLE session_usage(session_id TEXT PRIMARY KEY,credit_json TEXT);
+            INSERT INTO session_usage VALUES('zero','{"\(key)":0}');
+            """)
+        check(sqlite3_close(writer)==SQLITE_OK,"close no-WAL fixture writer")
+        func hasNoSidecars()->Bool {
+            Schedules.absent(immutableDB.path+"-wal") && Schedules.absent(immutableDB.path+"-shm")
+        }
+        check(hasNoSidecars(),"independent billing fixture has no sidecars before reading")
+        check(NativeSessionCredits.load(immutableDB,ids:["zero"])==["zero":Decimal.zero] && hasNoSidecars(),
               "immutable credit reads do not generate WAL sidecars")
         check(TaskSprite.library.count==7,"bundled office-person has 7 valid sprites")
         let all=GroupArtCatalog.entries.map(\.id)
