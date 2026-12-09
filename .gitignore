@@ -1,0 +1,17 @@
+/dist/
+/.build/
+/DerivedData/
+.DS_Store
+*.xcuserstate
+*.xcuserdata/
+.workbuddy*/
+*.db
+*.db-*
+*.sqlite
+*.sqlite*
+*.jsonl
+*.log
+*.zip
+*.app/
+.env
+.env.*
