@@ -248,11 +248,12 @@ enum GroupArtCatalog {
     }
 }
 
-// Only group IDs are read. Explicit WorkBuddy groups take precedence over active spaces.
+// Read group identity and display name together. Explicit groups precede active spaces.
 enum NativeGroups {
     struct Membership:Sendable {
         var groups:[String:String]=[:]
         var knownIDs:Set<String>=[]
+        var labels:[String:String]=[:]
     }
     static func load(_ url:URL)->Membership? {
         let path=url.path,walPath=path+"-wal",journal=path+"-journal"
@@ -274,22 +275,26 @@ enum NativeGroups {
         defer { if let db{sqlite3_close(db)} }
         guard sqlite3_open_v2(uri,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_URI,nil)==SQLITE_OK,
               sqlite3_exec(db,"PRAGMA query_only=ON",nil,nil,nil)==SQLITE_OK else{return nil}
-        let combined="""
-        SELECT s.id, s.group_id, p.id FROM sessions s
+        let joined="""
+        FROM sessions s
         LEFT JOIN spaces p ON p.id=s.space_id AND p.status='active' AND p.deleted_at<=0
         WHERE s.deleted_at IS NULL
         """
-        let spaces="""
-        SELECT s.id, NULL, p.id FROM sessions s
-        LEFT JOIN spaces p ON p.id=s.space_id AND p.status='active' AND p.deleted_at<=0
-        WHERE s.deleted_at IS NULL
-        """
-        let groups="SELECT id, group_id, NULL FROM sessions WHERE deleted_at IS NULL"
+        // Older WorkBuddy schemas can have the same identities without their names,
+        // or support only one kind of membership. Missing labels must not change IDs.
+        let schemaChoices = [
+            ("s.group_id, p.id", [("s.group_title", "p.name"), ("NULL", "p.name"), ("s.group_title", "NULL"), ("NULL", "NULL")], joined),
+            ("NULL, p.id", [("NULL", "p.name"), ("NULL", "NULL")], joined),
+            ("s.group_id, NULL", [("s.group_title", "NULL"), ("NULL", "NULL")], "FROM sessions s WHERE s.deleted_at IS NULL")
+        ]
         var stmt:OpaquePointer?
-        for sql in [combined,spaces,groups] {
-            if sqlite3_prepare_v2(db,sql,-1,&stmt,nil)==SQLITE_OK,stmt != nil{break}
-            if let stmt{sqlite3_finalize(stmt)}
-            stmt=nil
+        schema: for (identity,names,source) in schemaChoices {
+            for (groupName,spaceName) in names {
+                let sql="SELECT s.id, \(identity), \(groupName), \(spaceName) \(source)"
+                if sqlite3_prepare_v2(db,sql,-1,&stmt,nil)==SQLITE_OK,stmt != nil {break schema}
+                if let stmt{sqlite3_finalize(stmt)}
+                stmt=nil
+            }
         }
         guard let stmt else{return nil}
         defer {sqlite3_finalize(stmt)}
@@ -298,6 +303,11 @@ enum NativeGroups {
             let s=String(cString:raw).trimmingCharacters(in:.whitespacesAndNewlines)
             return s.isEmpty || s.utf8.count>220 ? nil : s
         }
+        func label(_ column:Int32)->String? {
+            guard let raw=sqlite3_column_text(stmt,column) else{return nil}
+            let name=String(cString:raw).split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ")
+            return name.isEmpty ? nil : name
+        }
         var out=Membership()
         while true {
             let step=sqlite3_step(stmt)
@@ -305,8 +315,13 @@ enum NativeGroups {
             guard step==SQLITE_ROW else{return nil}
             guard let id=value(0) else{continue}
             out.knownIDs.insert(id)
-            if let group=value(1){out.groups[id]="group:"+group}
-            else if let space=value(2){out.groups[id]="space:"+space}
+            if let group=value(1) {
+                out.groups[id]="group:"+group
+                out.labels[id]=label(3)
+            } else if let space=value(2) {
+                out.groups[id]="space:"+space
+                out.labels[id]=label(4)
+            }
         }
     }
 }
@@ -836,6 +851,12 @@ struct Session: Identifiable, Sendable {
     var readMark:ReadMark = .unverified
     var artID:String = GroupArtAllocator.fallback
     var historicalStatus:Bool = false
+    var groupLabel:String? = nil
+    var locationLabel: String { groupLabel ?? workspace }
+    var locationDescription: String {
+        guard let groupLabel else { return "工作目录：\(workspace)" }
+        return "分组：\(groupLabel)\n工作目录：\(workspace)"
+    }
     var boardTime: Date { schedule?.started ?? time }
 }
 struct Snapshot: Sendable {
@@ -1026,6 +1047,7 @@ enum History {
         let nativeRead=readSameSource ? rawRead : nil
         let durableRead=(nativeRead != nil && priorRead?.matches(afterRead)==true) ? (priorRead?.entries ?? [:]) : [:]
         var reading:[String:NativeReadObservation]=[:]
+        let membership=NativeGroups.load(database)
         let named=result.values.map { item -> Session in
             let info=identified[item.id]
             let custom=titles?.titles[item.id]
@@ -1044,14 +1066,14 @@ enum History {
             if let read {reading[item.id]=read}
             return Session(id:item.id,workspace:item.workspace,title:custom ?? info?.name ?? item.title,time:item.time,revision:item.revision,
                            status:historic ?? phase,hasDisplayTitle:custom != nil || info != nil || item.hasDisplayTitle,schedule:info,prompt:item.prompt,turn:item.turn,readMark:read?.mark ?? .unverified,
-                           historicalStatus:historic != nil)
+                           historicalStatus:historic != nil,groupLabel:membership?.labels[item.id])
         }
         return Snapshot(sessions: named.sorted {
             $0.boardTime == $1.boardTime ? $0.id < $1.id : $0.boardTime > $1.boardTime
         }, accessible: true, truncatedFiles: truncated, scannedFiles: scanned, scheduleCache:identified, logCache:nextCache,nativeTitles:titles,workingFile:stamp,running:running,runningNeedsRetry:working == nil && !running.isEmpty,
             readObservations:reading,readNeedsRetry:nativeRead == nil && !reading.isEmpty,
             savedReadUpdate:nativeRead == nil ? nil : afterRead.map{SavedReadProfile(stamp:$0,observations:reading)},
-            groupMembership:NativeGroups.load(database),deletions:deletions,
+            groupMembership:membership,deletions:deletions,
             deletionsNeedRetry:liveDeletions==nil && currentDB != nil && !nextCache.isEmpty)
     }
 }
@@ -1888,7 +1910,7 @@ struct DirectoryPreferenceShelf:Codable {
                 let renames=profiles.map { p in "\(p.id):\(snapshots[p]?.nativeTitles?.titles.count ?? 0)" }.joined(separator:",")
                 print("NATIVE_TITLES \(renames)")
                 print("BUDDYDESK_LIVE running/completed=\(phases)")
-                print("BUDDYDESK_LIVE version=0.6.20 visible=\(w != nil) sessions=\(counts) matchedScheduled/stacks=\(grouped) routedProfiles=\(open)")
+                print("BUDDYDESK_LIVE version=0.6.21 visible=\(w != nil) sessions=\(counts) matchedScheduled/stacks=\(grouped) routedProfiles=\(open)")
                 fflush(stdout)
             }
         }
@@ -2774,6 +2796,19 @@ struct BoardTimestampText:View {
     }
 }
 
+private struct CompactCardLocationStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing:5) {
+            configuration.icon
+            configuration.title
+        }
+    }
+}
+
+private extension LabelStyle where Self == CompactCardLocationStyle {
+    static var compactCardLocation: Self { Self() }
+}
+
 struct SessionCard: View {
     @Environment(\.colorScheme) private var scheme
     @State private var hovering=false
@@ -2817,8 +2852,15 @@ struct SessionCard: View {
             }
             Spacer(minLength:0)
             HStack(spacing:5) {
-                Image(systemName:"folder")
-                Text(card.workspace).lineLimit(1).help(card.workspace)
+                Label {
+                    Text(card.locationLabel).lineLimit(1).truncationMode(.tail)
+                } icon: {
+                    Image(systemName:card.groupLabel == nil ? "folder" : "square.stack")
+                        .accessibilityHidden(true)
+                }
+                .labelStyle(.compactCardLocation)
+                .help(card.locationDescription)
+                .accessibilityLabel(Text(card.locationDescription))
                 Spacer(minLength:5)
                 BoardTimestampText(date:card.boardTime)
             }.font(.system(size:11)).foregroundStyle(.secondary)
@@ -3174,6 +3216,42 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
     try other.write(to: b.appendingPathComponent("one.jsonl"))
     check(History.snapshot(for: Profile.supported[0], at: folder).sessions.first?.title == "测试消息" && History.snapshot(for: Profile.supported[1], at: folder).sessions.first?.title == "不同实例", "same session ID isolated per profile")
 
+    let groupHome=folder.appendingPathComponent("group-fixture")
+    let groupRoot=groupHome.appendingPathComponent(".workbuddy")
+    let groupLogs=groupRoot.appendingPathComponent("projects/w")
+    try FileManager.default.createDirectory(at:groupLogs,withIntermediateDirectories:true)
+    try d.write(to:groupLogs.appendingPathComponent("one.jsonl"))
+    let groupDB=groupRoot.appendingPathComponent("workbuddy.db")
+    var groupFixture:OpaquePointer?
+    check(sqlite3_open(groupDB.path,&groupFixture)==SQLITE_OK,"open scratch group fixture")
+    func groupSQL(_ sql:String) {
+        check(sqlite3_exec(groupFixture,sql,nil,nil,nil)==SQLITE_OK,"write scratch group fixture")
+    }
+    func groupCard() -> Session? { History.snapshot(for:Profile.supported[0],at:groupHome).sessions.first }
+    defer {sqlite3_close(groupFixture)}
+    groupSQL("""
+       CREATE TABLE sessions(id TEXT, group_id TEXT, space_id TEXT, deleted_at INTEGER);
+       CREATE TABLE spaces(id TEXT, status TEXT, deleted_at INTEGER);
+       INSERT INTO sessions VALUES('one',NULL,'a',NULL);
+       INSERT INTO spaces VALUES('a','active',-1),('b','active',-1);
+       """)
+    check(NativeGroups.load(groupDB)?.groups["one"]=="space:a" && groupCard()?.groupLabel==nil,"legacy identity survives without names")
+    groupSQL("ALTER TABLE spaces ADD COLUMN name TEXT; UPDATE spaces SET name='  示例组  ' WHERE id='a'; UPDATE spaces SET name='目标组' WHERE id='b';")
+    check(groupCard()?.locationLabel=="示例组","verified space label is shown")
+    groupSQL("UPDATE spaces SET name='更名后的组' WHERE id='a';")
+    check(groupCard()?.locationLabel=="更名后的组","group rename updates the card")
+    groupSQL("UPDATE sessions SET space_id='b';")
+    check(groupCard()?.locationLabel=="目标组","group move updates the card")
+    groupSQL("ALTER TABLE sessions ADD COLUMN group_title TEXT; UPDATE sessions SET group_id='g',group_title='显式分组';")
+    check(groupCard()?.locationLabel=="显式分组","explicit group name wins over a simultaneous space")
+    groupSQL("UPDATE sessions SET group_title=' ';")
+    check(groupCard()?.groupLabel==nil,"unnamed explicit group does not borrow another space name")
+    groupSQL("UPDATE sessions SET group_id=NULL; UPDATE spaces SET deleted_at=1 WHERE id='b';")
+    check(groupCard()?.groupLabel==nil && groupCard()?.locationLabel==groupCard()?.workspace,"removed or ungrouped card falls back to its own directory")
+    groupSQL("UPDATE sessions SET space_id=NULL;")
+    check(groupCard()?.groupLabel==nil && groupCard()?.locationLabel==groupCard()?.workspace,"no group falls back to directory")
+    check(groupCard()?.locationDescription.hasPrefix("工作目录：")==true,"fallback has accessible directory semantics")
+    check(groupCard()?.workspace != "目标组","workspace is not overwritten")
     check(History.title("<system-reminder data-role=\"user-context\">\n内部文字\n</system-reminder>\n<user_query>\n可见标题\n</user_query>")=="可见标题", "remove injected WorkBuddy context")
     check(History.title("<system-reminder>不完整的上下文")==nil, "do not display incomplete injected context")
     let dbURL=folder.appendingPathComponent("fixtures.db")
@@ -3654,7 +3732,7 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
         let p=Profile.supported[0]
         let titles=["会话管理看板 · 验证隔离","检查增量同步游标","整理系统接口验收记录","桌面窗口交互回归","更新工作台配置","核对项目交接文档","优化会话状态样式","验证只读采集边界","调试时间分区","整理测试结果"]
         let offsets: [Double] = [0.2,0.37,0.55,0.72,0.80,0.89,0.95,1.2,1.7,2.1,2.4,2.9,3.4,4.7,6.5,10.3,15,35,90]
-        let all=offsets.enumerated().map { i,age in Session(id:"fixture-\(i)",workspace:["BuddyDesk","项目交付","测试台"][i%3],title:titles[i%titles.count],time:now.addingTimeInterval(-age*3600),status:RunPhase.allCases[i%RunPhase.allCases.count]) }
+        let all=offsets.enumerated().map { i,age in Session(id:"fixture-\(i)",workspace:["BuddyDesk","项目交付","测试台"][i%3],title:titles[i%titles.count],time:now.addingTimeInterval(-age*3600),status:RunPhase.allCases[i%RunPhase.allCases.count],groupLabel:i%3==0 ? "示例协作组" : (i%3==1 ? "很长的示例项目协作组名称用于检查截断" : nil)) }
         vm.snapshots[p]=Snapshot(sessions:all,accessible:true,truncatedFiles:0,scannedFiles:all.count)
         for (w,h) in [(2560,1440),(1920,1080),(1440,900),(1280,800),(1024,768),(700,610),(640,610)] {
             for shade in [Shade.light,Shade.dark] {
@@ -3781,6 +3859,15 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
             print("ROUTE \(p.id): \(target == nil ? "unverified" : "verified_pid")")
         }
     }
+} else if let index=CommandLine.arguments.firstIndex(of:"--assert-local-group-label"), index+5 < CommandLine.arguments.count {
+    let args=CommandLine.arguments
+    guard let profile=Profile.supported.first(where:{$0.id==args[index+1]}) else {exit(2)}
+    let snapshot=History.snapshot(for:profile,at:FileManager.default.homeDirectoryForCurrentUser)
+    guard let card=snapshot.sessions.first(where:{$0.id==args[index+2]}) else {exit(3)}
+    check(card.title==args[index+3] && card.locationLabel==args[index+4] && card.workspace==args[index+5],
+          "local card resolves the verified group and retains its workspace")
+    check(card.locationDescription=="分组：\(args[index+4])\n工作目录：\(args[index+5])","native help and accessibility share the exact card detail")
+    print("LOCAL_GROUP_LABEL PASS")
 } else if CommandLine.arguments.contains("--smoke") {
     let home = FileManager.default.homeDirectoryForCurrentUser
     for p in Profile.supported {
