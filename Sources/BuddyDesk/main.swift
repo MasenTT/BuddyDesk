@@ -1910,7 +1910,7 @@ struct DirectoryPreferenceShelf:Codable {
                 let renames=profiles.map { p in "\(p.id):\(snapshots[p]?.nativeTitles?.titles.count ?? 0)" }.joined(separator:",")
                 print("NATIVE_TITLES \(renames)")
                 print("BUDDYDESK_LIVE running/completed=\(phases)")
-                print("BUDDYDESK_LIVE version=0.6.21 visible=\(w != nil) sessions=\(counts) matchedScheduled/stacks=\(grouped) routedProfiles=\(open)")
+                print("BUDDYDESK_LIVE version=0.6.22 visible=\(w != nil) sessions=\(counts) matchedScheduled/stacks=\(grouped) routedProfiles=\(open)")
                 fflush(stdout)
             }
         }
@@ -2286,6 +2286,7 @@ struct DeskView: View {
                             }.fixedSize().padding(.horizontal,9).frame(height:28)
                                 .background(Color.primary.opacity(settingsKeyboard.keyboard && instanceFocused==p ? 0.16 : (p==vm.profile ? 0.075 : 0)),
                                             in:RoundedRectangle(cornerRadius:6))
+                                .contentShape(Rectangle())
                         }.buttonStyle(.plain)
                         .focused($instanceFocused,equals:p).modifier(QuietGearFocus())
                         .accessibilityAddTraits(p==vm.profile ? .isSelected : [])

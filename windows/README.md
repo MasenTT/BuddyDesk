@@ -1,6 +1,6 @@
 # BuddyDesk Windows 0.2.0
 
-独立的 Windows x64 便携版，不替换 macOS 版。此构建仅通过了合成数据和模拟 UI 验收，没有在 Windows 真机启动过。
+独立的 Windows x64 便携版，不替换 macOS 版。Windows x64 云端 CI 已启动打包后的程序并运行合成数据；没有与真实 WorkBuddy 桌面客户端联调。
 
 ## 使用
 

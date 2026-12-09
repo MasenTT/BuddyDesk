@@ -1,10 +1,19 @@
 # BuddyDesk
 
-BuddyDesk 是 Apple 芯片 Mac 上的 WorkBuddy 会话看板。会话按实例和时间段展示；同一定时任务的运行可以叠放。状态、未读和分组从各自的数据源读取。
+BuddyDesk 是 WorkBuddy 的本地会话看板。按实例和时间段查看会话、执行状态及未读；同一定时任务的多次运行可以叠放。应用不上传 WorkBuddy 数据，也不将会话标为已读。
 
-当前版本：**0.6.21**。
+## 下载
 
-## 界面预览
+| 平台 | 当前版本 | 安装包 |
+| --- | --- | --- |
+| macOS（Apple 芯片，macOS 13+） | 0.6.22 | [macOS Release](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.6.22-macos) · DMG |
+| Windows x64 | 0.2.0 预览 | [Windows Release](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.2.0-windows) · EXE 安装包、便携 ZIP |
+
+macOS 使用临时签名，未做 Apple 公证；Windows 安装包未作代码签名，两者都不是商店发布版。各版本的 SHA-256 校验文件随包提供。
+
+Windows 版已在 GitHub Actions 的 Windows x64 环境通过 34 项合成测试和便携包启动检查。尚未与真实 WorkBuddy 客户端联调，精准跳转默认关闭，真实已读同步及一秒内更新未验收。见 [Windows 说明](windows/README.md)和[验收报告](https://github.com/MasenTT/BuddyDesk/actions/runs/48333620501)。
+
+## macOS 界面预览
 
 以下截图来自 BuddyDesk 0.6.21，使用合成演示数据，不包含真实会话。
 
@@ -24,7 +33,7 @@ BuddyDesk 是 Apple 芯片 Mac 上的 WorkBuddy 会话看板。会话按实例�
 
 ![像素小人、猫咪和巧克力角色的未读举手与已读姿势对照](docs/screenshots/completed-read-states.png)
 
-## 首次运行和多实例
+## macOS 首次运行和多实例
 
 1. 在本机安装并打开 WorkBuddy 至少一次。
 2. 打开 BuddyDesk：它先识别当前 macOS 用户的标准目录 `~/.workbuddy`，同时检查已知的 `~/.workbuddy-b`、`~/.workbuddy-c`。不扫描整台电脑。
@@ -37,7 +46,7 @@ BuddyDesk 是 Apple 芯片 Mac 上的 WorkBuddy 会话看板。会话按实例�
 
 BuddyDesk 不修改 WorkBuddy 数据。点击会话，只向身份已核验的对应 WorkBuddy 进程定位；没有足够证据时不使用其他实例代替。首次跳转可能需要 macOS 的自动化授权。
 
-## 构建与测试
+## macOS 构建与测试
 
 Apple 芯片 Mac、macOS 13+，安装 Xcode Command Line Tools。不需要第三方依赖。
 
@@ -53,7 +62,8 @@ open dist/BuddyDesk.app
 
 - `Sources/BuddyDesk/main.swift`：看板、数据读取、实例设置、定位和回归入口。
 - `Resources/`：应用图标、清单与像素角色。人物、动物、水果、食物各 36 个，共 144 个角色。
-- `scripts/`：构建与测试。
+- `scripts/`：macOS 构建与测试。
+- [`windows/`](windows/)：Windows 预览版、安装包脚本和模拟测试。
 - [像素角色生成器](tools/pixel-characters/README.md)及[资源规范](docs/PixelCharacters-v1.md)。
 
 仓库不含真实会话、数据库、日志、账号、用户偏好或发行安装包。
