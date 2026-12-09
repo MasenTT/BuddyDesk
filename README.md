@@ -17,20 +17,18 @@ BuddyDesk 是 WorkBuddy 的本地会话看板。按实例和时间段查看会�
 
 ## 下载
 
-主分支源码版本为 **0.6.23**。发布页仍保留 **0.6.22** 的安装包；新功能和验收边界见[更新日志](CHANGELOG.md)。
-
-[统一下载：BuddyDesk v0.6.22](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.6.22)。同一发布页按平台选择文件，不再分开下载。
+[统一下载：BuddyDesk v0.6.23](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.6.23)。同一发布页按平台选择文件。会话积分等变更见[更新日志](CHANGELOG.md)。
 
 | 平台 | 已发布版本 | 安装包 |
 | --- | --- | --- |
-| macOS（Apple 芯片，macOS 13+） | 0.6.22 | DMG |
-| Windows x64 | 0.6.22 预览 | EXE 安装包、便携 ZIP |
+| macOS（Apple 芯片，macOS 13+） | 0.6.23 | DMG |
+| Windows x64 | 0.6.23 预览 | EXE 安装包、便携 ZIP |
 
 macOS 使用临时签名，未做 Apple 公证；Windows 安装包未作代码签名，两者都不是商店发布版。各版本的 SHA-256 校验文件随包提供。
 
-Windows 版已在 GitHub Actions 的 Windows x64 环境通过 34 项合成测试和便携包启动检查。尚未与真实 WorkBuddy 客户端联调，精准跳转默认关闭，真实已读同步及一秒内更新未验收。见 [Windows 说明](windows/README.md)和[验收报告](https://github.com/MasenTT/BuddyDesk/actions/runs/48333620501)。
+Windows 版已在 GitHub Actions 的 Windows x64 环境通过 36 项合成测试、便携包启动以及安装包的安装、启动、卸载检查。尚未与真实 WorkBuddy 客户端联调，精准跳转默认关闭，真实已读同步及一秒内更新未验收。见 [Windows 说明](windows/README.md)和[验收报告](https://github.com/MasenTT/BuddyDesk/actions/runs/48357051724)。
 
-旧下载仍有效：[macOS 0.6.22 历史发布](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.6.22-macos) · [Windows 0.2.0 历史发布](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.2.0-windows)。
+旧下载仍有效：[0.6.22 统一发布](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.6.22) · [macOS 0.6.22 历史发布](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.6.22-macos) · [Windows 0.2.0 历史发布](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.2.0-windows)。
 
 ## macOS 界面预览
 
