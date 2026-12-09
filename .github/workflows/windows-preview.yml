@@ -1,0 +1,73 @@
+name: BuddyDesk Windows x64 preview
+on:
+  push:
+    branches: [windows-preview]
+    paths: ['windows/**', '.github/workflows/windows-preview.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulate:
+    name: Windows x64 tests and portable launch
+    runs-on: windows-2025
+    timeout-minutes: 16
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Prepare the synthetic test workspace
+        run: |
+          New-Item -ItemType Directory reports -Force | Out-Null
+          node -e "if (process.platform!=='win32'||process.arch!=='x64') process.exit(1); console.log(process.platform,process.arch,process.version)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath role-assets.zip -DestinationPath assets -Force
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run all 34 isolated simulation tests
+        run: |
+          npm test 2>&1 | Tee-Object -FilePath reports\core-role-route-tray.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:ui 2>&1 | Tee-Object -FilePath reports\ui.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows x64 portable package
+        run: |
+          .\pack-windows.ps1 -Output (Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist') | Tee-Object -FilePath reports\package.txt
+          $zip = Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist\BuddyDesk-Windows-0.2.0-x64.zip'
+          if (!(Test-Path -LiteralPath $zip)) { throw 'No portable ZIP produced' }
+      - name: Launch the actual EXE using synthetic demo data
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist\BuddyDesk-Windows-0.2.0-x64.zip'
+          $out = Join-Path $env:RUNNER_TEMP 'BuddyDesk-launch'
+          Expand-Archive -LiteralPath $zip -DestinationPath $out
+          $exe = Join-Path $out 'BuddyDesk-Windows-x64\BuddyDesk.exe'
+          $env:BUDDYDESK_SMOKE_REPORT = Join-Path (Resolve-Path reports).Path 'smoke.json'
+          $app = Start-Process -FilePath $exe -ArgumentList '--ci-smoke' -PassThru
+          if (!$app.WaitForExit(45000)) {
+            Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+            throw 'Portable Electron application did not complete the launch check'
+          }
+          if (!(Test-Path -LiteralPath $env:BUDDYDESK_SMOKE_REPORT)) { throw "Missing app smoke report, exit code $($app.ExitCode)" }
+          $report = Get-Content -LiteralPath $env:BUDDYDESK_SMOKE_REPORT -Raw | ConvertFrom-Json
+          $report | ConvertTo-Json
+          if ($app.ExitCode -ne 0 -or !$report.ok -or $report.arch -ne 'x64' -or !$report.noWorkBuddy) {
+            throw 'Portable app launch check failed'
+          }
+      - name: Retain small synthetic-only reports for review
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buddydesk-windows-x64-test-results
+          path: windows/reports
+          if-no-files-found: ignore
+          retention-days: 5

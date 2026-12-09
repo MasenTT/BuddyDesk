@@ -1,0 +1,18 @@
+{
+  "name": "buddydesk-windows",
+  "productName": "BuddyDesk",
+  "version": "0.2.0",
+  "description": "BuddyDesk for Windows (preview)",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "demo": "electron . --demo-only",
+    "test": "node --test core.test.cjs roles.test.cjs route.test.cjs shell.test.cjs",
+    "test:ui": "node --test ui.test.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.6.2",
+    "jsdom": "29.0.0"
+  }
+}

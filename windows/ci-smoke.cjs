@@ -1,0 +1,46 @@
+'use strict';
+const os=require('node:os');
+const path=require('node:path');
+const fs=require('node:fs');
+const fsp=require('node:fs/promises');
+function prepare(app,argv){
+  if(!argv.includes('--ci-smoke'))return null;
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'buddydesk-ci-'));
+  app.setPath('userData',dir);
+  app.commandLine.appendSwitch('disable-gpu');
+  return { report:process.env.BUDDYDESK_SMOKE_REPORT||path.join(dir,'smoke.json') };
+}
+async function failed(app,ci,error){
+  try{await fsp.writeFile(ci.report,JSON.stringify({ok:false,platform:process.platform,arch:process.arch,error:String(error?.message||error)},null,2));}finally{app.exit(1);}
+}
+async function finish(app,window,ci,details){
+  const exercises=await window.webContents.executeJavaScript('('+async function(){
+    function requireResult(v,message){if(!v)throw new Error(message);}
+    async function waitFor(probe){
+      for(let i=0;i<80;i++){const found=probe();if(found)return found;await new Promise(r=>setTimeout(r,25));}
+      throw new Error('Demo UI did not reach the expected state');
+    }
+    await waitFor(()=>document.querySelector('#board article'));
+    requireResult(document.querySelectorAll('#instances .instance').length===2,'two demo instances');
+    const first=document.querySelector('#instances .instance[aria-pressed=true]');
+    requireResult(first.textContent.includes('演示 A'),'demo A loaded');
+    document.querySelectorAll('#instances .instance')[1].querySelector('.stats').click();
+    await waitFor(()=>document.querySelector('#instances .instance[aria-pressed=true]')?.textContent.includes('演示 B'));
+    const stack=await waitFor(()=>document.querySelector('.stack-button'));
+    stack.click();
+    requireResult(document.querySelector('#schedule-pop').open,'opens demo stack');
+    requireResult(document.querySelectorAll('#schedule-items article').length===2,'two demo scheduled runs');
+    document.querySelector('#schedule-close').click();
+    document.querySelector('#settings').click();
+    const theme=document.querySelector('#theme');
+    theme.value='dark';theme.dispatchEvent(new Event('change'));
+    requireResult(document.documentElement.dataset.theme==='dark','changes theme');
+    requireResult(JSON.parse(localStorage.getItem('board-settings')).theme==='dark','stores app preference');
+    requireResult((await window.buddy.sources()).length===0,'no WorkBuddy sources accessed');
+    return {instances:true,stack:true,storedTheme:true,noWorkBuddy:true};
+  }.toString()+')()');
+  if(process.platform!=='win32'||process.arch!=='x64'||details.sourceCount!==0)throw new Error('Unexpected runtime architecture or sources');
+  await fsp.writeFile(ci.report,JSON.stringify({ok:true,platform:process.platform,arch:process.arch,electron:process.versions.electron,...exercises,trayCreated:details.trayCreated},null,2));
+  app.exit(0);
+}
+module.exports={prepare,finish,failed};
