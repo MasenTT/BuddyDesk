@@ -22,7 +22,7 @@ async function finish(app,window,ci,details){
     }
     await waitFor(()=>document.querySelector('#board article'));
     requireResult(document.querySelectorAll('#instances .instance').length===2,'two demo instances');
-    requireResult(document.querySelector('.badge')?.textContent.includes('0.6.23'),'visible version matches 0.6.23');
+    requireResult(document.querySelector('.badge')?.textContent.includes('0.6.24'),'visible version matches 0.6.24');
     const first=document.querySelector('#instances .instance[aria-pressed=true]');
     requireResult(first.textContent.includes('演示 A'),'demo A loaded');
     requireResult(!document.querySelector('#instances').textContent.includes('积分'),'instance tabs have no credit aggregate');
@@ -36,6 +36,20 @@ async function finish(app,window,ci,details){
     requireResult(document.querySelectorAll('#schedule-items article').length===2,'two demo scheduled runs');
     const runCredits=[...document.querySelectorAll('#schedule-items .session-credits')].map(x=>x.textContent).sort();
     requireResult(runCredits.join(',')==='积分 120,积分 205','scheduled runs have independent credits');
+    const fixture=document.createElement('div');
+    fixture.className='grid';
+    fixture.style.cssText='position:absolute;visibility:hidden;left:0;top:0;width:1100px';
+    document.body.append(fixture);
+    function measure(n,w){
+      fixture.style.width=w+'px';
+      fixture.replaceChildren(...Array.from({length:n},()=>{const c=document.createElement('article');c.className='card';return c;}));
+      return [...fixture.children].map(c=>{const b=c.getBoundingClientRect();return {y:b.top,width:b.width};});
+    }
+    const one=measure(1,1100), many=measure(5,1100), two=measure(3,540), narrow=measure(1,200);
+    const cardWidths=one[0].width===260&&many.every(x=>x.width===260)&&many[0].y===many[3].y&&many[4].y>many[0].y&&
+      two[0].y===two[1].y&&two[2].y>two[0].y&&narrow[0].width===200;
+    fixture.remove();
+    requireResult(cardWidths,'card width stays consistent and wraps in narrow layouts');
     document.querySelector('#schedule-close').click();
     document.querySelector('#settings').click();
     const theme=document.querySelector('#theme');
@@ -43,9 +57,9 @@ async function finish(app,window,ci,details){
     requireResult(document.documentElement.dataset.theme==='dark','changes theme');
     requireResult(JSON.parse(localStorage.getItem('board-settings')).theme==='dark','stores app preference');
     requireResult((await window.buddy.sources()).length===0,'no WorkBuddy sources accessed');
-    return {instances:true,stack:true,storedTheme:true,sessionCredits:true,noWorkBuddy:true};
+    return {instances:true,stack:true,storedTheme:true,sessionCredits:true,cardWidths,noWorkBuddy:true};
   }.toString()+')()');
-  if(process.platform!=='win32'||process.arch!=='x64'||app.getVersion()!=='0.6.23'||details.sourceCount!==0)throw new Error('Unexpected runtime architecture or sources');
+  if(process.platform!=='win32'||process.arch!=='x64'||app.getVersion()!=='0.6.24'||details.sourceCount!==0)throw new Error('Unexpected runtime architecture or sources');
   await fsp.writeFile(ci.report,JSON.stringify({ok:true,platform:process.platform,arch:process.arch,electron:process.versions.electron,appVersion:app.getVersion(),...exercises,trayCreated:details.trayCreated},null,2));
   app.exit(0);
 }
