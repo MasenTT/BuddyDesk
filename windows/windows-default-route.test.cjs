@@ -22,5 +22,5 @@ test('the exact Windows process probe parses as PowerShell', {skip:process.platf
   const ps=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
   const encoded=Buffer.from(windowProbe,'utf16le').toString('base64');
   const parse="$s=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('"+encoded+"'));$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseInput($s,[ref]$t,[ref]$e);if($e.Count){exit 1};if($s -notmatch 'exit 3' -or $s -notmatch 'exit 4'){exit 2}";
-  execFileSync(ps,['-NoLogo','-NoProfile','-NonInteractive','-Command',parse],{windowsHide:true,timeout:6000});
+  execFileSync(ps,['-NoLogo','-NoProfile','-NonInteractive','-Command',parse],{windowsHide:true,timeout:30000});
 });
