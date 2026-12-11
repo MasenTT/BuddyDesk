@@ -22,7 +22,7 @@ async function finish(app,window,ci,details){
     }
     await waitFor(()=>document.querySelector('#board article'));
     requireResult(document.querySelectorAll('#instances .instance').length===2,'two demo instances');
-    requireResult(document.querySelector('.badge')?.textContent.includes('0.6.24'),'visible version matches 0.6.24');
+    requireResult(document.querySelector('.badge')?.textContent.includes('0.6.25'),'visible version matches 0.6.25');
     const first=document.querySelector('#instances .instance[aria-pressed=true]');
     requireResult(first.textContent.includes('演示 A'),'demo A loaded');
     requireResult(!document.querySelector('#instances').textContent.includes('积分'),'instance tabs have no credit aggregate');
@@ -57,10 +57,17 @@ async function finish(app,window,ci,details){
     requireResult(document.documentElement.dataset.theme==='dark','changes theme');
     requireResult(JSON.parse(localStorage.getItem('board-settings')).theme==='dark','stores app preference');
     requireResult((await window.buddy.sources()).length===0,'no WorkBuddy sources accessed');
-    return {instances:true,stack:true,storedTheme:true,sessionCredits:true,cardWidths,noWorkBuddy:true};
+    requireResult((await window.buddy.open('demo-b','sample-0')).code==='demo','demo does not route');
+    requireResult((await window.buddy.copySessionTitle('demo-b','sample-0')).ok===false,'demo cannot copy via real source lookup');
+    showRouteHelp({id:'sample-0'},'demo-b','NO_WINDOW');
+    const tip=document.querySelector('#notice');
+    requireResult(!tip.hidden&&tip.querySelectorAll('button').length===2,'recovery provides copy and dismiss controls');
+    tip.querySelectorAll('button')[1].click();
+    requireResult(tip.hidden,'route recovery notice dismisses');
+    return {instances:true,stack:true,storedTheme:true,sessionCredits:true,cardWidths,noWorkBuddy:true,routeHelp:true};
   }.toString()+')()');
-  if(process.platform!=='win32'||process.arch!=='x64'||app.getVersion()!=='0.6.24'||details.sourceCount!==0)throw new Error('Unexpected runtime architecture or sources');
-  await fsp.writeFile(ci.report,JSON.stringify({ok:true,platform:process.platform,arch:process.arch,electron:process.versions.electron,appVersion:app.getVersion(),...exercises,trayCreated:details.trayCreated},null,2));
+  if(process.platform!=='win32'||process.arch!=='x64'||app.getVersion()!=='0.6.25'||details.sourceCount!==0)throw new Error('Unexpected runtime architecture or sources');
+  await fsp.writeFile(ci.report,JSON.stringify({ok:true,platform:process.platform,arch:process.arch,electron:process.versions.electron,appVersion:app.getVersion(),...exercises,trayCreated:details.trayCreated,...(details.trayRoundtrip||{})},null,2));
   app.exit(0);
 }
 module.exports={prepare,finish,failed};

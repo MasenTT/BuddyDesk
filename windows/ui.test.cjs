@@ -25,7 +25,8 @@ async function setup(t, opt={}){
    add:async()=>({id:'extra',sources:state.sources=[...state.sources,{id:'extra',label:'自定义实例',root:'C:\\WorkBuddyExtra',manual:true}]}),
    rename:async(id,label)=>({sources:state.sources=state.sources.map(s=>s.id===id?{...s,label}:s)}),
    remove:async id=>({sources:state.sources=state.sources.filter(s=>s.id!==id)}),
-   open:async (id,sid)=>{state.opened.push({id,sid});return {ok:!!opt.allowOpen,message:'模拟目标无法验证'};},
+   open:async (id,sid)=>{state.opened.push({id,sid});return opt.openReply??{ok:!!opt.allowOpen,message:'模拟目标无法验证'};},
+   copySessionTitle:async(id,sid)=>{state.copied={id,sid};return {ok:true};},
    trayState:async x=>state.trayStates.push(x),
    onTray:x=>state.trayAction=x,
    onChange:x=>state.change=x
@@ -111,4 +112,18 @@ test('formats each card credit next to its timestamp and distinguishes zero from
  await ready(()=>doc.querySelectorAll('article').length===4);
  assert.deepEqual([...doc.querySelectorAll('article .session-meta .session-credits')].map(el=>el.textContent).sort(),['积分 —','积分 0','积分 1,250.1256','积分 <0.0001'].sort());
  assert.equal(doc.querySelector('#instances .session-credits'),null);
+});
+test('clicking an unavailable route shows its reason and allows explicitly copying the correct title',async t=>{
+ const row=base(), source={id:'a',label:'实例 A'};
+ const {doc,state}=await setup(t,{sources:[source],replies:{a:[row]},openReply:{ok:false,code:'UNAVAILABLE',reason:'NO_WINDOW'}});
+ const card=await ready(()=>doc.querySelector('article .card-open'));
+ card.click();
+ const notice=await ready(()=>{const x=doc.querySelector('#notice');return !x.hidden&&x;});
+ assert.match(notice.textContent,/找不到已打开的 WorkBuddy 主窗口/);
+ const copy=[...notice.querySelectorAll('button')].find(b=>b.textContent==='复制会话名称');
+ assert.ok(copy);
+ assert.equal(state.copied,undefined);
+ copy.click();
+ await ready(()=>notice.textContent.includes('已复制'));
+ assert.deepEqual(state.copied,{id:'a',sid:'one'});
 });

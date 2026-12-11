@@ -1,0 +1,175 @@
+name: BuddyDesk v0.6.25 release validation
+on:
+  push:
+    branches: [main, release/v0.6.25]
+    paths: [.github/workflows/release-v0.6.25.yml]
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: Windows x64 tests and portable launch
+    runs-on: windows-2025
+    timeout-minutes: 16
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Prepare the synthetic test workspace
+        run: |
+          New-Item -ItemType Directory reports -Force | Out-Null
+          node -e "if (process.platform!=='win32'||process.arch!=='x64') process.exit(1); console.log(process.platform,process.arch,process.version)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath role-assets.zip -DestinationPath assets -Force
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run isolated data, board, and integration simulations
+        run: |
+          npm test 2>&1 | Tee-Object -FilePath reports\core-role-route-tray.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:ui 2>&1 | Tee-Object -FilePath reports\ui.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows x64 portable package
+        run: |
+          .\pack-windows.ps1 -Output (Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist') | Tee-Object -FilePath reports\package.txt
+          $zip = Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist\BuddyDesk-Windows-0.6.25-x64.zip'
+          if (!(Test-Path -LiteralPath $zip)) { throw 'No portable ZIP produced' }
+      - name: Launch the actual EXE using synthetic demo data
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist\BuddyDesk-Windows-0.6.25-x64.zip'
+          $out = Join-Path $env:RUNNER_TEMP 'BuddyDesk-launch'
+          Expand-Archive -LiteralPath $zip -DestinationPath $out
+          $exe = Join-Path $out 'BuddyDesk-Windows-x64\BuddyDesk.exe'
+          $env:BUDDYDESK_SMOKE_REPORT = Join-Path (Resolve-Path reports).Path 'smoke.json'
+          $app = Start-Process -FilePath $exe -ArgumentList '--ci-smoke','--ci-tray-roundtrip' -PassThru
+          if (!$app.WaitForExit(45000)) {
+            Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+            throw 'Portable Electron application did not complete the launch check'
+          }
+          if (!(Test-Path -LiteralPath $env:BUDDYDESK_SMOKE_REPORT)) { throw "Missing app smoke report, exit code $($app.ExitCode)" }
+          $report = Get-Content -LiteralPath $env:BUDDYDESK_SMOKE_REPORT -Raw | ConvertFrom-Json
+          $report | ConvertTo-Json
+          if ($app.ExitCode -ne 0 -or !$report.ok -or $report.arch -ne 'x64' -or $report.appVersion -ne '0.6.25' -or !$report.noWorkBuddy -or !$report.sessionCredits -or !$report.cardWidths -or !$report.routeHelp -or !$report.closeKeepsAlive -or !$report.trayCallbackRestoresSameWindow) {
+            throw 'Portable app launch check failed'
+          }
+      - name: Build, install, launch and uninstall the Windows installer
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist'
+          $zip = Join-Path $package 'BuddyDesk-Windows-0.6.25-x64.zip'
+          .\installer-windows.ps1 -PortableZip $zip -Output $package -Verify -ReportDirectory (Resolve-Path reports).Path
+      - name: Prepare validated Windows preview packages
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'BuddyDesk-dist'
+          $assets = @('BuddyDesk-Windows-0.6.25-x64-Setup.exe', 'BuddyDesk-Windows-0.6.25-x64.zip')
+          $hashes = foreach ($name in $assets) {
+            $hash = (Get-FileHash -LiteralPath (Join-Path $package $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          [IO.File]::WriteAllText((Join-Path $package 'SHA256SUMS-Windows.txt'), (($hashes -join [char]10)+[char]10), [Text.Encoding]::ASCII)
+      - name: Retain validated Windows preview packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buddydesk-windows-x64-preview
+          path: |
+            ${{ runner.temp }}/BuddyDesk-dist/BuddyDesk-Windows-0.6.25-x64-Setup.exe
+            ${{ runner.temp }}/BuddyDesk-dist/BuddyDesk-Windows-0.6.25-x64.zip
+            ${{ runner.temp }}/BuddyDesk-dist/SHA256SUMS-Windows.txt
+          if-no-files-found: error
+          retention-days: 5
+      - name: Retain small synthetic-only reports for review
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buddydesk-windows-x64-test-results
+          path: windows/reports
+          if-no-files-found: ignore
+          retention-days: 5
+
+  mac:
+    name: macOS arm64 smoke and package
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify macOS application
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          ./scripts/test.sh
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/BuddyDesk.app/Contents/Info.plist)" = 0.6.25
+          test "$(lipo -archs dist/BuddyDesk.app/Contents/MacOS/BuddyDesk)" = arm64
+          codesign --verify --strict dist/BuddyDesk.app
+      - name: Build and verify macOS DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p staging packages
+          ditto dist/BuddyDesk.app staging/BuddyDesk.app
+          ln -s /Applications staging/Applications
+          file=BuddyDesk-0.6.25-macOS-arm64.dmg
+          hdiutil create -fs HFS+ -format UDZO -volname 'BuddyDesk 0.6.25' -srcfolder staging "packages/$file"
+          mp="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mp" "packages/$file"
+          trap 'hdiutil detach "$mp" >/dev/null' EXIT
+          codesign --verify --strict "$mp/BuddyDesk.app"
+          cmp dist/BuddyDesk.app/Contents/MacOS/BuddyDesk "$mp/BuddyDesk.app/Contents/MacOS/BuddyDesk"
+          test -L "$mp/Applications"
+          cd packages
+          shasum -a 256 "$file" > SHA256SUMS-macOS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: buddydesk-macos-arm64
+          path: packages/
+          if-no-files-found: error
+          retention-days: 5
+
+  publish:
+    if: github.repository == 'MasenTT/BuddyDesk' && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: buddydesk-windows-x64-preview
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: buddydesk-macos-arm64
+          path: release
+      - name: Publish a new version without replacing older tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum -c SHA256SUMS-macOS.txt
+          sha256sum -c SHA256SUMS-Windows.txt
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = public
+          cat > notes.md <<'NOTES'
+          ## 更新内容
+          - **Windows：会话卡片不再撑满整行。** 单张宽度上限 260 px，多张等宽并排，窗口变窄时自动换行。状态、积分和时间不变。
+          - **macOS：仅同步版本号，功能不变。** macOS arm64 与 Windows x64 共用发布页。
+          - 在一台 Windows x64 电脑上逐条复测了三个真实会话的默认单实例直达。托盘恢复为自动事件验证；多实例直达未验证，仍保留保护。
+          ## 下载
+          - Apple 芯片 Mac（macOS 13+）：DMG，未做 Apple 公证。
+          - Windows x64（预览）：Setup.exe 安装版或 ZIP 便携版，未做发行签名。
+          - 附两个平台的 SHA-256 校验文件。旧下载保持有效。
+          [完整更新日志](https://github.com/MasenTT/BuddyDesk/blob/main/CHANGELOG.md)
+          NOTES
+          gh release create v0.6.25 BuddyDesk-0.6.25-macOS-arm64.dmg SHA256SUMS-macOS.txt BuddyDesk-Windows-0.6.25-x64-Setup.exe BuddyDesk-Windows-0.6.25-x64.zip SHA256SUMS-Windows.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "BuddyDesk v0.6.25 · Windows 启动与会话直达" --notes-file notes.md
+          gh release edit v0.6.25 --repo "$GITHUB_REPOSITORY" --draft=false --latest

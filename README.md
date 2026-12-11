@@ -17,12 +17,12 @@ BuddyDesk 是 WorkBuddy 的本地会话看板。按实例和时间段查看会�
 
 ## 下载
 
-[统一下载：BuddyDesk v0.6.24](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.6.24)。同一发布页按平台选择文件。会话积分等变更见[更新日志](CHANGELOG.md)。
+[统一下载：BuddyDesk v0.6.25](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.6.25)。同一发布页按平台选择文件。会话积分等变更见[更新日志](CHANGELOG.md)。
 
 | 平台 | 已发布版本 | 安装包 |
 | --- | --- | --- |
-| macOS（Apple 芯片，macOS 13+） | 0.6.24 | DMG |
-| Windows x64 | 0.6.24 预览 | EXE 安装包、便携 ZIP |
+| macOS（Apple 芯片，macOS 13+） | 0.6.25 | DMG |
+| Windows x64 | 0.6.25 预览 | EXE 安装包、便携 ZIP |
 
 macOS 使用临时签名，未做 Apple 公证；Windows 安装包未作代码签名，两者都不是商店发布版。各版本的 SHA-256 校验文件随包提供。
 

@@ -1,5 +1,5 @@
 'use strict';
-const {app,BrowserWindow,ipcMain,dialog,session,Menu,Tray,nativeImage}=require('electron');
+const {app,BrowserWindow,ipcMain,dialog,session,Menu,Tray,nativeImage,clipboard}=require('electron');
 const {watch}=require('node:fs');
 const fs=require('node:fs/promises');
 const smoke=require('./ci-smoke.cjs');
@@ -163,26 +163,64 @@ else{
     const src=sources.find(x=>x.id===id);
     return src?runScan(src):{error:'READ'};
   });
+  async function routeRow(id,sid){
+    const src=sources.find(x=>x.id===id);
+    if(demoOnly||!src||typeof sid!=='string'||sid.length>120)return null;
+    const checked=await runScan(src);
+    const row=checked.error?null:checked.rows.find(x=>x.id===sid);
+    return row?{src,row}:null;
+  }
+  handle('copy-session-title',async(id,sid)=>{
+    const target=await routeRow(id,sid);
+    const title=target?.row.title;
+    if(typeof title!=='string'||!title.trim()||title.length>4096)return {ok:false};
+    clipboard.writeText(title);
+    return {ok:true};
+  });
   handle('open-session',async(id,sid)=>{
     if(id==='demo-a'||id==='demo-b')return {ok:false,code:'demo',message:'演示模式不会打开 WorkBuddy。'};
-    const src=sources.find(x=>x.id===id);
-    if(!src||typeof sid!=='string'||sid.length>120)return {ok:false,code:'unknown',message:'无法核对目标实例。'};
-    const checked=await runScan(src);
-    if(checked.error||!checked.rows.some(x=>x.id===sid))return {ok:false,code:'stale',message:'会话已删除或暂时无法核对，不会尝试跳转。'};
-    return routing.open({sourceRoot:src.root,sessionId:sid});
+    const match=await routeRow(id,sid);
+    if(!match)return {ok:false,code:'stale',message:'会话已删除或暂时无法核对，不会尝试跳转。'};
+    const verified=await routing.open({sourceRoot:match.src.root,sessionId:sid});
+    if(verified.code==='UNAVAILABLE'){
+      const reason=await require('./windows-default-route.cjs').openDefault({root:match.src.root,sources:publicSources(),id:sid});
+      if(reason==='DISPATCHED')return {ok:false,code:'dispatched'};
+      return {...verified,reason};
+    }
+    return verified;
   });
   handle('tray-state',state=>{
     if(state&&Object.hasOwn(THEMES,state.theme)&&typeof state.showScheduled==='boolean'){configState={theme:state.theme,showScheduled:state.showScheduled};updateTray();}
   });
   window=new BrowserWindow({width:1160,height:780,minWidth:640,minHeight:510,title:'BuddyDesk · Windows',icon:appImage(),
-    show:!ci,backgroundColor:'#f1f4f7',webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,sandbox:true,nodeIntegration:false,webSecurity:true,backgroundThrottling:!ci}});
+    show:false,backgroundColor:'#f1f4f7',webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,sandbox:true,nodeIntegration:false,webSecurity:true,backgroundThrottling:!ci}});
   window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   window.webContents.on('will-navigate',e=>e.preventDefault());
   window.webContents.on('will-attach-webview',e=>e.preventDefault());
   window.on('close',e=>{if(tray&&!quitting){e.preventDefault();window.hide();}});
   trayInit();refreshWatches();
   await window.loadFile('index.html');
-  if(ci) await smoke.finish(app,window,ci,{trayCreated:Boolean(tray),sourceCount:sources.length});
+  if(!ci)show();
+  if(ci) {
+    let trayRoundtrip=null;
+    if(process.argv.includes('--ci-tray-roundtrip')){
+      if(!tray||tray.isDestroyed())throw new Error('Tray is not available');
+      const before=window.getNativeWindowHandle().toString('hex');
+      const delay=()=>new Promise(r=>setTimeout(r,50));
+      async function waitFor(check){for(let i=0;i<24;i++){if(check())return true;await delay();}return false;}
+      window.show();
+      await delay();
+      if(!window.isVisible())window.showInactive();
+      if(!(await waitFor(()=>window.isVisible())))throw new Error('Window did not begin shown');
+      window.close();
+      if(!(await waitFor(()=>!window.isDestroyed()&&!window.isVisible()&&!tray.isDestroyed())))throw new Error('Close did not preserve a hidden window and tray');
+      tray.emit('click');
+      if(!(await waitFor(()=>window.isVisible()))||window.getNativeWindowHandle().toString('hex')!==before)throw new Error('Tray listener did not restore the same window');
+      window.hide();
+      trayRoundtrip={closeKeepsAlive:true,trayCallbackRestoresSameWindow:true,shellIconClickTested:false};
+    }
+    await smoke.finish(app,window,ci,{trayCreated:Boolean(tray),sourceCount:sources.length,trayRoundtrip});
+  }
   }).catch(error=>ci?smoke.failed(app,ci,error):app.exit(1));
 }
 app.on('before-quit',()=>{quitting=true;tray?.destroy();tray=null;for(const e of watchRoots.values())e.close();watchRoots.clear();for(const r of readers.values())r.close();});

@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('buddy',{
   remove:(id)=>ipcRenderer.invoke('remove-source',id),
   scan:(id)=>ipcRenderer.invoke('scan',id),
   open:(id,sid)=>ipcRenderer.invoke('open-session',id,sid),
+  copySessionTitle:(id,sid)=>ipcRenderer.invoke('copy-session-title',id,sid),
   trayState:(state)=>ipcRenderer.invoke('tray-state',state),
   onChange:callback=>subscribe('source-changed',callback),
   onTray:callback=>subscribe('tray-action',callback)

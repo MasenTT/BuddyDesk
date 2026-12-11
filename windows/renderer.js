@@ -25,7 +25,32 @@ function showNotice(msg){clearTimeout(noticeTimer);$('notice').textContent=msg;$
 async function openCard(row,id){
   if(id!==source)return;
   let result;try{result=await buddy.open(id,row.id);}catch{}
-  if(!result?.ok)showNotice(result?.message||'无法定位该会话。');
+  if(id!==source)return;
+  if(result?.code==='dispatched')return;
+  if(result?.code==='UNAVAILABLE'&&result.reason==='IN_FLIGHT')showNotice('正在定位上一条会话，请稍等后再点。');
+  else if(result?.code==='UNAVAILABLE')showRouteHelp(row,id,result.reason);
+  else if(!result?.ok)showNotice(result?.message||'无法定位该会话。');
+}
+function showRouteHelp(row,id,reason){
+  clearTimeout(noticeTimer);
+  const notice=$('notice');
+  const copy=button('复制会话名称',async()=>{
+    if(id!==source){showNotice('请切回该会话所在的实例后重试。');return;}
+    copy.disabled=true;
+    try{
+      const result=await buddy.copySessionTitle(id,row.id);
+      showNotice(result?.ok?'已复制。在正确的 WorkBuddy 实例中搜索会话名称。':'会话已删除或暂时无法核对，未复制。');
+    }catch{showNotice('无法复制，请重试。');}
+  });
+  const explanation={
+    NO_WINDOW:'找不到已打开的 WorkBuddy 主窗口。请先打开或从托盘恢复 WorkBuddy，再点这张卡片。',
+    MULTIPLE:'当前有多个 WorkBuddy 主窗口，无法确认正确的窗口。请到对应实例按名称搜索。',
+    SCOPE:'当前不是已核验的默认单实例，请到对应 WorkBuddy 实例按名称搜索。',
+    INSTALL:'当前 WorkBuddy 安装或版本未通过核对。可复制会话名称后手动搜索。',
+    PROBE:'这次没有验证到 WorkBuddy 窗口，请稍后重试，或按名称搜索。'
+  };
+  notice.replaceChildren(text('span',explanation[reason]||'暂不能直达这条会话，可在对应的 WorkBuddy 实例中按名称搜索。'),copy,button('关闭',()=>{notice.hidden=true;}));
+  notice.hidden=false;
 }
 function pickRole(id,row,returnFocus){
   if(!window.Roles.canChoose(id,row)){showNotice('暂时无法核对分组，还不能更换角色。');return;}
