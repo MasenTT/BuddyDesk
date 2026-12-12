@@ -10,6 +10,7 @@ const {pathToFileURL}=require('node:url');
 const core=require('./core.cjs');
 const {trayMenu,coalescer,THEMES}=require('./shell.cjs');
 const routing=require('./route.cjs').createRouter();
+const defaultRoute=require('./windows-default-route.cjs');
 const ci=smoke.prepare(app,process.argv);
 const demoOnly=Boolean(ci)||process.argv.includes('--demo-only');
 let window, tray, quitting=false, sources=[], profileNames={}, configState={theme:'system',showScheduled:true};
@@ -47,6 +48,7 @@ async function loadSources() {
 function send(_event,...args) { if(window&&!window.isDestroyed())window.webContents.send(_event,...args); }
 function refreshWatches() {
   if(demoOnly)return;
+  defaultRoute.warmDefault(publicSources());
   const live=new Set(sources.map(x=>x.id));
   for(const [id,entry] of watchRoots)if(!live.has(id)){entry.close();watchRoots.delete(id);}
   for(const src of sources){
@@ -126,6 +128,7 @@ else{
   app.on('activate',show);
   app.whenReady().then(async()=>{
   await loadSources();
+  await defaultRoute.warmDefault(publicSources(),undefined,true);
   session.defaultSession.setPermissionRequestHandler((_wc,_p,callback)=>callback(false));
   session.defaultSession.setPermissionCheckHandler(()=>false);
   Menu.setApplicationMenu(null);
@@ -183,7 +186,7 @@ else{
     if(!match)return {ok:false,code:'stale',message:'会话已删除或暂时无法核对，不会尝试跳转。'};
     const verified=await routing.open({sourceRoot:match.src.root,sessionId:sid});
     if(verified.code==='UNAVAILABLE'){
-      const reason=await require('./windows-default-route.cjs').openDefault({root:match.src.root,sources:publicSources(),id:sid});
+      const reason=await defaultRoute.openDefault({root:match.src.root,sources:publicSources(),id:sid});
       if(reason==='DISPATCHED')return {ok:false,code:'dispatched'};
       return {...verified,reason};
     }
@@ -223,5 +226,5 @@ else{
   }
   }).catch(error=>ci?smoke.failed(app,ci,error):app.exit(1));
 }
-app.on('before-quit',()=>{quitting=true;tray?.destroy();tray=null;for(const e of watchRoots.values())e.close();watchRoots.clear();for(const r of readers.values())r.close();});
+app.on('before-quit',()=>{quitting=true;defaultRoute.closeDefault();tray?.destroy();tray=null;for(const e of watchRoots.values())e.close();watchRoots.clear();for(const r of readers.values())r.close();});
 app.on('window-all-closed',()=>{if(!tray)app.quit();});

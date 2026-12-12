@@ -24,3 +24,37 @@ test('the exact Windows process probe parses as PowerShell', {skip:process.platf
   const parse="$s=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('"+encoded+"'));$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseInput($s,[ref]$t,[ref]$e);if($e.Count){exit 1};if($s -notmatch 'exit 3' -or $s -notmatch 'exit 4'){exit 2}";
   execFileSync(ps,['-NoLogo','-NoProfile','-NonInteractive','-Command',parse],{windowsHide:true,timeout:30000});
 });
+test('the warm probe answers each live request and can restart',{skip:process.platform!=='win32'},async()=>{
+  const {makeWindowProbe}=require('./windows-default-route.cjs');
+  const known=['READY','NO_WINDOW','MULTIPLE'];
+  const probe=makeWindowProbe();
+  try {
+    assert.equal(probe.start(),true);
+    for(let i=0;i<6;i++)assert.ok(known.includes((await probe.query()).code));
+    probe.stop();
+    assert.ok(known.includes((await probe.query()).code));
+  } finally { probe.stop(); }
+});
+test('digest cache rejects changed and replaced files and unstable reads',async()=>{
+  const {makeDigestCache}=require('./windows-default-route.cjs');
+  const fs=require('node:fs/promises'), os=require('node:os'), crypto=require('node:crypto');
+  const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'buddydesk-digest-'));
+  const f=path.join(tmp,'sample'), hash=b=>crypto.createHash('sha256').update(b).digest('hex');
+  let reads=0;
+  const cache=makeDigestCache(async file=>{reads++;return hash(await fs.readFile(file));});
+  try {
+    await fs.writeFile(f,'original');
+    assert.equal(await cache.verify(f,hash('original')),true);
+    assert.equal(await cache.verify(f,hash('original')),true);
+    const stat=await fs.stat(f,{bigint:true});
+    if(stat.ino!==0n)assert.equal(reads,1);
+    await fs.writeFile(f,'bad-data');
+    await fs.utimes(f,stat.atime,stat.mtime);
+    assert.equal(await cache.verify(f,hash('original')),false);
+    await fs.unlink(f);
+    await fs.writeFile(f,'original');
+    assert.equal(await cache.verify(f,hash('original')),true);
+    const unstable=makeDigestCache(async file=>{const b=await fs.readFile(file); await fs.writeFile(file,'different size'); return hash(b);});
+    assert.equal(await unstable.verify(f,hash('original')),false);
+  } finally {await fs.rm(tmp,{recursive:true,force:true});}
+});
