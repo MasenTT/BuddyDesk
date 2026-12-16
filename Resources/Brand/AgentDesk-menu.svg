@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 17 17" role="img" aria-label="AgentDesk menu bar icon">
+  <g fill="none" stroke="currentColor" stroke-linecap="round">
+    <path d="M4.2 4.2v8.6" stroke-width="1.15"/>
+    <path d="M8 4.2h6.3M8 8.5h4.8M8 12.8h6.3" stroke-width="1.65"/>
+  </g>
+  <g fill="currentColor">
+    <circle cx="4.2" cy="4.2" r="1.04"/>
+    <circle cx="4.2" cy="8.5" r="1.04"/>
+    <circle cx="4.2" cy="12.8" r="1.04"/>
+  </g>
+</svg>

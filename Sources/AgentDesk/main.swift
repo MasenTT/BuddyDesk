@@ -773,6 +773,7 @@ struct BurstSelection: Identifiable {
     let origin:CGRect
     let profile:Profile
     let bucket:Bucket
+    var hour:Int?=nil
     func retaining(_ sessions:[Session])->Self? {
         let current=Dictionary(uniqueKeysWithValues:sessions.map{($0.id,$0)})
         let runs=entry.runs.compactMap{current[$0.id]}
@@ -785,6 +786,7 @@ struct BurstSelection: Identifiable {
 struct StackCard: View {
     @Environment(\.colorScheme) private var scheme
     let entry:BoardEntry
+    var provenance:String?=nil
     let accent=Theme.hex(0x7785EF)
     var body:some View {
         ZStack(alignment:.topLeading) {
@@ -793,8 +795,9 @@ struct StackCard: View {
             VStack(alignment:.leading,spacing:7) {
                 HStack(spacing:6) {
                     Image(systemName:"square.stack").foregroundStyle(accent)
-                    Text("定时任务").foregroundStyle(.secondary)
-                    Spacer()
+                    Text("定时任务").foregroundStyle(.secondary).fixedSize()
+                    if let provenance {TimelineSourceStamp(label:provenance)}
+                    Spacer(minLength:0)
                     Text("\(entry.runs.count) 次运行").monospacedDigit().foregroundStyle(accent)
                     Image(systemName:"arrow.up.left.and.arrow.down.right").foregroundStyle(accent)
                 }.font(.system(size:11,weight:.semibold))
@@ -877,7 +880,7 @@ struct BurstView: View {
                 LazyVGrid(columns:Array(repeating:GridItem(.fixed(l.cell),spacing:gap),count:l.columns),spacing:gap) {
                     ForEach(selection.entry.runs) { run in
                         ActionSessionCard(card:run,phase:phase(run),wide:true,
-                            jumpHelp:"在 \(selection.profile.label) 的 WorkBuddy 打开",
+                            provenance:"WorkBuddy · "+selection.profile.label,jumpHelp:"在 \(selection.profile.label) 的 WorkBuddy 打开",
                             open:{open(run)},chooseArt:chooseArt.map{ action in { action(run) } })
                     }
                 }
@@ -1431,7 +1434,7 @@ enum SessionJump {
             return nil
         } catch {
             let n=(error as NSError).code
-            if n == -1743 { return "macOS 未授权 BuddyDesk 控制 WorkBuddy。请检查「系统设置 → 隐私与安全性 → 自动化」。" }
+            if n == -1743 { return "macOS 未授权 AgentDesk 控制 WorkBuddy。请检查「系统设置 → 隐私与安全性 → 自动化」。" }
             return "目标实例未确认收到跳转（\(n)）。不会改用其他实例打开。"
         }
     }
@@ -1637,6 +1640,7 @@ struct DirectoryPreferenceShelf:Codable {
 @MainActor final class DeskModel: ObservableObject {
     static let showScheduledKey="showScheduledSessions"
     static let countScheduledUnreadKey="countScheduledInUnread.v1"
+    static let spriteMotionKey="agentDeskSpriteMotion.v1"
     static let defaultBuckets: Set<Bucket> = [.lastHour, .oneToThree, .threeToFive, .fiveToTwelve]
     @Published var profile: Profile
     @Published var snapshots: [Profile: Snapshot] = [:]
@@ -1646,6 +1650,7 @@ struct DirectoryPreferenceShelf:Codable {
     @Published var lastRefresh: Date?
     @Published private(set) var shade: Shade
     @Published private(set) var showScheduled:Bool
+    @Published private(set) var spriteMotion:Bool
     @Published private(set) var countScheduledUnread:Bool
     @Published private(set) var locationOverrides:[String:String]
     @Published private(set) var profiles=Profile.supported
@@ -1721,6 +1726,7 @@ struct DirectoryPreferenceShelf:Codable {
         profile = loaded.first { $0.id == defaults?.string(forKey:"selectedProfile") } ?? loaded[0]
         shade = Shade(rawValue: defaults?.string(forKey:"boardTheme") ?? "") ?? .system
         showScheduled = defaults?.object(forKey:Self.showScheduledKey) as? Bool ?? true
+        spriteMotion = defaults?.object(forKey:Self.spriteMotionKey) as? Bool ?? true
         countScheduledUnread = defaults?.object(forKey:Self.countScheduledUnreadKey) as? Bool ?? true
         hideUnconfigured=defaults?.object(forKey:Self.hideUnconfiguredKey) as? Bool ?? true
         ensureVisibleSelection()
@@ -1837,6 +1843,10 @@ struct DirectoryPreferenceShelf:Codable {
         showScheduled=value
         defaults?.set(value,forKey:Self.showScheduledKey)
     }
+    func setSpriteMotion(_ value:Bool) {
+        spriteMotion=value
+        defaults?.set(value,forKey:Self.spriteMotionKey)
+    }
     func setCountScheduledUnread(_ value:Bool) {
         countScheduledUnread=value
         defaults?.set(value,forKey:Self.countScheduledUnreadKey)
@@ -1849,6 +1859,10 @@ struct DirectoryPreferenceShelf:Codable {
     func currentUnreadTotal()->Int? {
         guard let snapshot=snapshots[profile],snapshot.accessible else{return nil}
         return unreadTotal(snapshot.sessions)
+    }
+    func allKnownUnread()->Int? {
+        let readable=visibleProfiles.compactMap{snapshots[$0]}.filter(\.accessible)
+        return readable.isEmpty ? nil : readable.reduce(0){$0+unreadTotal($1.sessions)}
     }
     func visibleSessions(_ sessions:[Session])->[Session] {
         showScheduled ? sessions : sessions.filter{$0.schedule==nil}
@@ -1923,7 +1937,7 @@ struct DirectoryPreferenceShelf:Codable {
         }
     }
     func jump(_ card: Session, in p: Profile) {
-        guard !jumpBusy, profile == p, let url=SessionJump.nativeURL(card.id) else {return}
+        guard !jumpBusy, profiles.contains(p), let url=SessionJump.nativeURL(card.id) else {return}
         guard snapshots[p]?.sessions.contains(where:{$0.id==card.id})==true else {return}
         jumpBusy=true; actionNotice=nil
         let source=sourceRoot(p)
@@ -1931,7 +1945,7 @@ struct DirectoryPreferenceShelf:Codable {
         Task {
             defer {jumpBusy=false}
             let verified=await Task.detached(priority:.userInitiated) {NativeDeletions.load(database)}.value
-            guard self.profile == p, sourceRoot(p)==source,
+            guard profiles.contains(p), sourceRoot(p)==source,
                   snapshots[p]?.sessions.contains(where:{$0.id==card.id})==true else {return}
             guard let verified else {
                 enqueue([p])
@@ -2003,7 +2017,7 @@ struct DirectoryPreferenceShelf:Codable {
             ensureVisibleSelection()
             enqueue([])
             if ProcessInfo.processInfo.environment["BUDDYDESK_LIVE_CHECK"]=="1" {
-                let w=NSApplication.shared.windows.first { $0.title=="BuddyDesk" && $0.isVisible }
+                let w=NSApplication.shared.windows.first { $0.title=="AgentDesk" && $0.isVisible }
                 let counts=profiles.map { p in "\(p.id):\(snapshots[p]?.sessions.count ?? 0)" }.joined(separator:",")
                 let open=profiles.filter { runtime($0) != nil }.map(\.id).joined(separator:",")
                 let grouped=profiles.map { p in
@@ -2021,28 +2035,26 @@ struct DirectoryPreferenceShelf:Codable {
         }
     }
 }
-@MainActor enum BuddyAppIcon {
-    private static let artwork=Bundle.main.url(forResource:"BuddyDesk",withExtension:"icns").flatMap(NSImage.init(contentsOf:))
+@MainActor enum AgentDeskIcon {
+    private static let artwork=Bundle.main.url(forResource:"AgentDesk",withExtension:"icns").flatMap(NSImage.init(contentsOf:))
     static func menuGlyph()->NSImage {
+        // Small-size sibling of the color icon: a spine, three nodes, three events.
+        // A template lets macOS choose the correct foreground for the menu bar.
         let glyph=NSImage(size:NSSize(width:17,height:17),flipped:true) { _ in
             NSColor.black.setStroke()
-            let path=NSBezierPath()
-            path.lineWidth=1.5
-            path.lineCapStyle = .round
-            path.lineJoinStyle = .round
-            func line(_ a:CGFloat,_ b:CGFloat,_ c:CGFloat,_ d:CGFloat) {
-                path.move(to:NSPoint(x:a,y:b));path.line(to:NSPoint(x:c,y:d))
+            NSColor.black.setFill()
+            func line(_ x:CGFloat,_ y:CGFloat,_ toX:CGFloat,_ toY:CGFloat,_ width:CGFloat) {
+                let path=NSBezierPath()
+                path.lineWidth=width
+                path.lineCapStyle = .round
+                path.move(to:NSPoint(x:x,y:y));path.line(to:NSPoint(x:toX,y:toY))
+                path.stroke()
             }
-            path.move(to:NSPoint(x:1.8,y:6.7))
-            for (x,y) in [(11.0,3.3),(15.0,5.2),(15.0,7.5),(6.0,10.4),(1.8,8.4)] {
-                path.line(to:NSPoint(x:x,y:y))
+            line(4.2,4.2,4.2,12.8,1.15)
+            for (y,end) in [(4.2,14.3),(8.5,12.8),(12.8,14.3)] as [(CGFloat,CGFloat)] {
+                line(8,y,end,y,1.65)
+                NSBezierPath(ovalIn:CGRect(x:3.16,y:y-1.04,width:2.08,height:2.08)).fill()
             }
-            path.close()
-            line(2.8,8.9,2.8,12.9)
-            line(6.0,10.4,6.0,14.7)
-            line(10.4,9.0,10.4,12.2)
-            line(14.2,7.9,14.2,12.3)
-            path.stroke()
             return true
         }
         glyph.isTemplate=true
@@ -2050,16 +2062,13 @@ struct DirectoryPreferenceShelf:Codable {
     }
     static func image(size:CGFloat)->NSImage? {
         guard let artwork else{return nil}
-        let rounded=NSImage(size:NSSize(width:size,height:size),flipped:false) { bounds in
-            NSGraphicsContext.saveGraphicsState()
-            defer {NSGraphicsContext.restoreGraphicsState()}
-            let radius=min(bounds.width,bounds.height)*0.24
-            NSBezierPath(roundedRect:bounds,xRadius:radius,yRadius:radius).addClip()
-            artwork.draw(in:bounds)
+        let image=NSImage(size:NSSize(width:size,height:size),flipped:false) { bounds in
+            artwork.draw(in:bounds,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,
+                         hints:[.interpolation:NSImageInterpolation.high])
             return true
         }
-        rounded.isTemplate=false
-        return rounded
+        image.isTemplate=false
+        return image
     }
 }
 
@@ -2085,17 +2094,21 @@ struct QuickSettingsCard: View {
                 VStack(alignment:.leading,spacing:4) {
                     Toggle("显示定时任务会话",isOn:Binding(get:{vm.showScheduled},set:vm.setShowScheduled))
                         .toggleStyle(.switch).accessibilityIdentifier("quick-settings-schedules")
-                    Text("对实例 A、B、C 生效，包括单卡与叠卡。")
+                    Text("对所有 WorkBuddy 实例生效，包括单卡与叠卡。")
                         .font(.caption).foregroundStyle(.secondary)
                 }.padding(9).background(Color.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:8))
                 Text("只影响看板显示，不会停止任务，也不改变未读统计。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("会话角色动效",isOn:Binding(get:{vm.spriteMotion},set:vm.setSpriteMotion))
+                    .toggleStyle(.switch).accessibilityIdentifier("quick-settings-sprite-motion")
+                Text("关闭后仍显示静态像素角色，也遵循 macOS「减少动态效果」。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             VStack(alignment:.leading,spacing:5) {
                 HStack {
                     Text("未读统计").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     Spacer()
-                    Text(vm.profile.label+" · 未读 "+(vm.currentUnreadTotal().map(String.init) ?? "—"))
+                    Text("WorkBuddy · 未读 "+(vm.allKnownUnread().map(String.init) ?? "—"))
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                         .accessibilityIdentifier("settings-unread-total")
                 }
@@ -2189,7 +2202,7 @@ struct WorkBuddySourceSettings:View {
                 Button("重命名…"){renaming=p;label=p.label;renameShown=true}
                 if !p.isBuiltIn {
                     Button("移除实例"){vm.removeInstance(p);detect()}
-                        .help("只移除 BuddyDesk 中的绑定，不删除 WorkBuddy 数据。")
+                        .help("只移除 AgentDesk 中的绑定，不删除 WorkBuddy 数据。")
                 } else if vm.locationOverrides[p.id] != nil {
                     Button("恢复自动"){finish(vm.setDirectory(nil,for:p),p)}
                         .accessibilityIdentifier("workbuddy-reset-"+p.id)
@@ -2242,7 +2255,7 @@ struct WorkBuddySourceSettings:View {
     }
 }
 
-private struct QuietGearFocus:ViewModifier {
+struct QuietGearFocus:ViewModifier {
     @ViewBuilder func body(content:Content)->some View {
         if #available(macOS 14.0,*) {content.focusEffectDisabled()}
         else {content}
@@ -2251,6 +2264,11 @@ private struct QuietGearFocus:ViewModifier {
 
 struct DeskView: View {
     @ObservedObject var vm: DeskModel
+    @StateObject private var monitor: ConversationMonitor
+    init(vm: DeskModel, monitor: ConversationMonitor? = nil) {
+        self.vm = vm
+        _monitor = StateObject(wrappedValue:monitor ?? ConversationMonitor(home:vm.home,defaults:vm.defaults))
+    }
     @Environment(\.colorScheme) private var systemScheme
     @State private var anchor = Date()
     @State private var burst:BurstSelection?
@@ -2258,65 +2276,61 @@ struct DeskView: View {
     @State private var hoveredPhase:RunPhase?
     @StateObject private var settingsKeyboard=SettingsKeyboardState()
     @FocusState private var gearFocused:Bool
-    @FocusState private var instanceFocused:Profile?
+    @FocusState private var connectionsFocused:Bool
+    @State private var timelineScope:TimelineScope = .all
+    @State private var timelinePhase:RunPhase?
+    @State private var timelineOpen = DeskModel.defaultBuckets
+    @State private var showConnections = false
     @State private var choosingArt:ArtChoice?
     @FocusState private var stackFocus:String?
     let timer = Timer.publish(every: 15, on:.main, in:.common).autoconnect()
     let fallbackTimer = Timer.publish(every: 0.35, on:.main, in:.common).autoconnect()
     private var theme: ColorScheme { vm.shade == .system ? systemScheme : vm.shade == .dark ? .dark : .light }
     var body: some View {
-        let selected=vm.profile
-        let noInstances=vm.visibleProfiles.isEmpty
-        let snap=noInstances ? nil : vm.snapshots[selected]
-        let all=snap?.sessions ?? []
-        let visible=vm.visibleSessions(all)
-        let content=matching(visible, selected)
-        let activeBurst=burst.flatMap{ $0.retaining(vm.visibleSessions(vm.snapshots[$0.profile]?.sessions ?? [])) }
+        let scoped=timelineItems.filter(timelineScope.matches)
+        let hours=TimelineHour.assemble(scoped,now:anchor)
+        let filtered=hours.map { hour in
+            TimelineHour(id:hour.id,items:hour.items.filter { timelinePhase==nil || $0.phase==timelinePhase })
+        }.filter{!$0.items.isEmpty}
+        let n=filtered.reduce(0) { $0+$1.items.count }
+        let sourceItems=monitor.unifiedRows
+        let activeBurst=burst.flatMap{$0.retaining(vm.visibleSessions(vm.snapshots[$0.profile]?.sessions ?? []))}
         return VStack(spacing:0) {
-            tabs
+            heading
             Divider()
-            toolbar(visible,filtered:content,selected:selected)
+            toolbar(scoped,shown:n)
             Divider()
-            if let notice=vm.actionNotice {
+            if let notice=vm.actionNotice ?? monitor.message {
                 HStack {
                     Image(systemName:"link").foregroundStyle(.secondary)
                     Text(notice).font(.system(size:12))
                     Spacer()
-                    Button {vm.actionNotice=nil} label:{Image(systemName:"xmark")}.buttonStyle(.plain).help("关闭提示")
+                    Button {vm.actionNotice=nil;monitor.message=nil} label:{Image(systemName:"xmark")}
+                        .buttonStyle(.plain).help("关闭提示")
                 }.padding(.horizontal,Theme.margin).padding(.vertical,7)
                 Divider()
             }
-            if noInstances {
-                VStack(spacing:10) {
-                    Label("未找到 WorkBuddy 实例",systemImage:"folder.badge.questionmark").font(.headline)
-                    Text("打开一次 WorkBuddy，或在设置中手动添加数据目录。").foregroundStyle(.secondary)
-                    Button("设置数据目录…"){vm.showSourceSettings=true}
-                }.frame(maxWidth:.infinity,maxHeight:.infinity)
-            } else {
-                board(visible, filtered:content, selected:selected, accessible:snap?.accessible)
-                    .id(selected.id)
-            }
+            board(all:hours,visible:filtered)
             Divider()
             HStack(spacing:8) {
-                Image(systemName: snap?.accessible == true ? "externaldrive" : "externaldrive.badge.exclamationmark")
-                Text(noInstances ? "尚未配置实例" : snap == nil ? "读取中" : snap?.accessible == true ? "本地只读 · \(snap?.scannedFiles ?? 0) 个日志" : "数据目录不可读")
-                if let n=snap?.truncatedFiles,n>0 { Text("· \(n) 个长日志仅扫描首尾") }
+                Image(systemName:"internaldrive")
+                Text("统一时间看板 · 每小时一行，向右查看同小时的更多会话")
+                    .lineLimit(1).help("以当前时间为起点，每个非空小时一行。点击卡片按来源和实例定位。")
                 Spacer()
-                if let d=vm.lastRefresh { Text("更新 \(d.formatted(date:.omitted,time:.shortened))") }
-                Text("仅显示可验证的状态 · 跳转按实例定位")
+                if let d=vm.lastRefresh {Text("更新 "+BoardTimestamp.short(d))}
             }.font(.system(size:11)).foregroundStyle(.secondary)
                 .padding(.horizontal,Theme.margin).frame(height:26)
         }
         .allowsHitTesting(activeBurst == nil).accessibilityHidden(activeBurst != nil)
         .overlay {
             if let burst=activeBurst {
-                BurstView(selection:burst,phase:vm.phase,close:{closeBurst()},open:{ run in
+                BurstView(selection:burst,phase:{vm.phase($0,in:burst.profile)},close:{closeBurst()},open:{ run in
                     closeBurst(); vm.jump(run,in:burst.profile)
                 },chooseArt:{chooseIcon($0,in:burst.profile)}).id(burst.id).zIndex(1)
             }
         }
         .overlayPreferenceValue(PhaseHelpAnchors.self) { positions in
-            if activeBurst==nil, !vm.showSourceSettings, choosingArt==nil, !showQuickSettings,
+            if activeBurst==nil, !vm.showSourceSettings, choosingArt==nil, !showQuickSettings, !showConnections,
                let phase=hoveredPhase,let position=positions[phase] {
                 GeometryReader { geometry in
                     let anchor=geometry[position]
@@ -2345,17 +2359,32 @@ struct DeskView: View {
             }
         }
         .coordinateSpace(name:"BuddyDeskBoard")
-        .onChange(of:selected) { _ in burst=nil; hoveredPhase=nil }
+        .onChange(of:timelineScope) { _ in
+            burst=nil;hoveredPhase=nil;vm.actionNotice=nil;monitor.message=nil
+        }
+        .onChange(of:vm.visibleProfiles.map(\.id)) { ids in
+            if case .workBuddyInstance(let selected)=timelineScope,!ids.contains(selected) {timelineScope = .all}
+        }
         .onChange(of:activeBurst == nil) { closed in
             if closed {burst=nil}
         }
         .frame(minWidth: 640,minHeight: 420)
         .background(Theme.hex(theme == .dark ? 0x12161C : 0xF7F8FA))
         .environment(\.colorScheme,theme)
-        .onAppear { settingsKeyboard.start(); vm.startWatching(); vm.refresh() }
+        .environment(\.taskSpriteMotionEnabled,vm.spriteMotion)
+        .onAppear { settingsKeyboard.start(); vm.startWatching(); vm.refresh(); monitor.restoreConfiguredBridges(); monitor.refresh(); monitor.refreshLocalClientPresence() }
+        .onChange(of:sourceItems) { _ in anchor=Date() }
         .onDisappear {settingsKeyboard.stop()}
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in
+            monitor.closeBridgeSockets()
+        }
         .onReceive(timer) { anchor=$0; vm.refresh() }
-        .onReceive(fallbackTimer) { _ in vm.fastFallback() }
+        .onReceive(fallbackTimer) { date in
+            vm.fastFallback();monitor.refresh()
+            if sourceItems.contains(where: {
+                $0.recordedPhase != .unknown && !$0.phaseIsHistorical && $0.phase(at:anchor) != $0.phase(at:date)
+            }) {anchor=date}
+        }
     }
     private func chooseIcon(_ card:Session,in p:Profile) {
         if let choice=vm.artChoice(card,in:p) {choosingArt=choice}
@@ -2364,148 +2393,193 @@ struct DeskView: View {
     private func closeBurst() {
         guard let opened=burst else { return }
         burst=nil
-        stackFocus="\(opened.bucket.rawValue):\(opened.entry.id)"
+        stackFocus="\(opened.hour ?? opened.bucket.rawValue):\(opened.profile.id):\(opened.entry.id)"
     }
-    var tabs: some View {
+    private var timelineItems:[TimelineItem] {
+        let native=vm.visibleProfiles.flatMap { profile in
+            vm.visibleSessions(vm.snapshots[profile]?.sessions ?? []).map { session in
+                TimelineItem.workBuddy(profile,session,vm.phase(session,in:profile))
+            }
+        }
+        return native+monitor.unifiedRows.map { TimelineItem.other($0,$0.phase(at:anchor)) }
+    }
+
+    private var connectionsNote:String {
+        [ConversationSource.chatGPT,.dot].map { source in
+            "\(source.rawValue) \(monitor.status(source).badge(for:source))"
+        }.joined(separator:" · ")
+    }
+
+    private var heading:some View {
         HStack(spacing:12) {
             HStack(spacing:6) {
-                if let icon=BuddyAppIcon.image(size:18) {
+                if let icon=AgentDeskIcon.image(size:18) {
                     Image(nsImage:icon).resizable().frame(width:18,height:18).accessibilityHidden(true)
                 }
-                Text("BuddyDesk").font(.system(size:12,weight:.semibold))
-            }
-            ScrollView(.horizontal,showsIndicators:false) {
-                HStack(spacing:4) {
-                    ForEach(vm.visibleProfiles) { p in
-                        let counts=vm.totals(in:p)
-                        Button {vm.choose(p)} label:{
-                            HStack(spacing:7) {
-                                Text(p.label).fontWeight(p==vm.profile ? .semibold : .regular).lineLimit(1).truncationMode(.tail).frame(maxWidth:125)
-                                ForEach(InstancePhaseTotals.order) { phase in
-                                    HStack(spacing:3) {
-                                        Circle().fill(phase.tint(theme)).frame(width:5,height:5)
-                                        Text(counts.map{String($0[phase])} ?? "—")
-                                            .font(.system(size:10,weight:.medium)).monospacedDigit()
-                                    }
-                                }
-                            }.fixedSize().padding(.horizontal,9).frame(height:28)
-                                .background(Color.primary.opacity(settingsKeyboard.keyboard && instanceFocused==p ? 0.16 : (p==vm.profile ? 0.075 : 0)),
-                                            in:RoundedRectangle(cornerRadius:6))
-                                .contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                        .focused($instanceFocused,equals:p).modifier(QuietGearFocus())
-                        .accessibilityAddTraits(p==vm.profile ? .isSelected : [])
-                        .help(counts?.hint ?? "本地数据不可用或未扫描")
-                        .accessibilityLabel(p.label+"，"+(counts?.hint ?? "暂无状态统计"))
-                        .accessibilityIdentifier("instance-status-"+p.id)
-                    }
-                }
-            }
-            Button {showQuickSettings.toggle()} label:{
-                Image(systemName:"gearshape").font(.system(size:14,weight:.medium))
-                    .frame(width:29,height:25)
-                    .background(gearFocused && settingsKeyboard.keyboard ? Color.primary.opacity(0.14) : .clear,
-                                in:RoundedRectangle(cornerRadius:5)).contentShape(Rectangle())
-            }.buttonStyle(.plain).focused($gearFocused).modifier(QuietGearFocus()).help("快速设置").accessibilityLabel("快速设置")
-                .accessibilityIdentifier("window-quick-settings")
-                .popover(isPresented:$showQuickSettings,arrowEdge:.bottom) {
-                    QuickSettingsCard(vm:vm,showSources:{
-                        showQuickSettings=false
-                        vm.showSourceSettings=true
-                    })
-                }
-        }.font(.system(size:12)).padding(.horizontal,Theme.margin).frame(height:32)
-    }
-    func matching(_ all:[Session],_ selected:Profile)->[Session] {
-        guard let phase=vm.phases[selected] else{return all}
-        return all.filter{vm.phase($0)==phase}
-    }
-    func toolbar(_ all:[Session],filtered:[Session],selected:Profile)->some View {
-        HStack(spacing:10) {
-            StatusLegend(counts:phaseCounts(all),selected:vm.phases[selected],active:!all.isEmpty,hovered:$hoveredPhase) {
-                vm.phases[selected]=$0
-            }
-            Text(all.count==filtered.count ? "共 \(all.count)" : "匹配 \(filtered.count) / \(all.count)")
-                .monospacedDigit().foregroundStyle(.secondary).fixedSize()
-            Divider().frame(height:17)
-            HStack(spacing:6) {
-                Button("默认展开") {vm.restoreDefaultExpansion(in:selected)}
-                    .help("展开最近 1、3、5、12 小时，折叠其余时段")
-                    .accessibilityIdentifier("board-expand-default")
-                Button("全部展开") {vm.openBuckets[selected]=Set(Bucket.allCases)}
-                    .accessibilityIdentifier("board-expand-all")
-                Button("全部折叠") {vm.openBuckets[selected]=[]}
-                    .accessibilityIdentifier("board-collapse-all")
+                Text("AgentDesk").font(.system(size:12,weight:.semibold))
             }.fixedSize()
-        }.font(.system(size:12)).padding(.horizontal,Theme.margin).padding(.vertical,6)
-    }
-    private func phaseCounts(_ sessions:[Session])->[RunPhase:Int] {
-        sessions.reduce(into:[:]) { $0[vm.phase($1),default:0] += 1 }
-    }
-    func board(_ all:[Session],filtered:[Session],selected:Profile,accessible:Bool?)->some View {
-        let total=Dictionary(grouping:all) { Bucket.of($0.boardTime,now:anchor) }
-        let matching=Dictionary(grouping:filtered) { Bucket.of($0.boardTime,now:anchor) }
-        return ScrollView {
-            LazyVStack(alignment:.leading,spacing:12) {
-                if accessible != true {
-                    HStack(spacing:10) {
-                        Text(accessible == nil ? "正在读取会话…" : "未找到可读取的 WorkBuddy 数据目录。")
-                            .foregroundStyle(.secondary)
-                        if accessible == false {Button("设置数据目录…"){vm.showSourceSettings=true}}
-                    }.padding(.vertical,10)
-                }
-                ForEach(Bucket.allCases,id:\.rawValue) { b in
-                    section(b,items:total[b] ?? [],shown:matching[b] ?? [],selected:selected)
-                }
-            }.padding(.horizontal,Theme.margin).padding(.vertical,10)
-        }
-    }
-    func section(_ b:Bucket,items:[Session],shown:[Session],selected:Profile)->some View {
-        let opened=vm.openBuckets[selected,default:DeskModel.defaultBuckets].contains(b)
-        return VStack(alignment:.leading,spacing:7) {
-            HStack(spacing:10) {
-                Button {
-                    var set=vm.openBuckets[selected,default:DeskModel.defaultBuckets]
-                    if opened {set.remove(b)}else{set.insert(b)}
-                    vm.openBuckets[selected]=set
-                } label: {
-                    HStack(spacing:8) {
-                        Image(systemName:opened ? "chevron.down" : "chevron.right").frame(width:10)
-                        Text(b.label).font(.system(size:14,weight:.semibold))
-                        Text(b.range).font(.caption).foregroundStyle(.secondary)
-                        Text("\(items.count) 条").monospacedDigit().foregroundStyle(.secondary)
-                        if shown.count != items.count { Text("\(shown.count) 匹配").foregroundStyle(.secondary) }
-                        Spacer()
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
-            }.font(.system(size:11)).frame(minHeight:31)
-            if opened {
-                if shown.isEmpty { Text("暂无匹配会话").font(.system(size:11)).foregroundStyle(.secondary).padding(.bottom,3) }
-                else {
-                    LazyVGrid(columns:[GridItem(.adaptive(minimum:Theme.cardMin,maximum:Theme.cardMax),spacing:Theme.spacing,alignment:.leading)],alignment:.leading,spacing:Theme.spacing) {
-                        ForEach(BoardEntry.inBucket(shown)) { entry in
-                            if entry.grouped {
-                                GeometryReader { g in
-                                    Button {
-                                        burst=BurstSelection(entry:entry,origin:g.frame(in:.named("BuddyDeskBoard")),profile:selected,bucket:b)
-                                    } label:{ StackCard(entry:entry) }
-                                    .buttonStyle(.plain).focusable().focused($stackFocus,equals:"\(b.rawValue):\(entry.id)")
-                                    .accessibilityLabel("\(entry.title)，\(entry.runs.count) 次定时运行")
-                                    .accessibilityIdentifier("schedule-stack")
-                                    .help("展开运行卡片")
-                                }.frame(height:105)
-                            } else {
-                                let card=entry.runs[0]
-                                ActionSessionCard(card:card,phase:vm.phase(card),jumpDisabled:vm.jumpBusy,
-                                    jumpHelp:"在 \(selected.label) 的 WorkBuddy 打开：\(card.title)",
-                                    open:{vm.jump(card,in:selected)},chooseArt:{chooseIcon(card,in:selected)})
-                            }
+            Divider().frame(height:17)
+            Picker("来源范围",selection:$timelineScope) {
+                Text("全部来源").tag(TimelineScope.all)
+                Text("全部 WorkBuddy").tag(TimelineScope.product(.workBuddy))
+                if !vm.visibleProfiles.isEmpty {
+                    Section("WorkBuddy 实例") {
+                        ForEach(vm.visibleProfiles) { profile in
+                            Text("WorkBuddy · "+profile.label).tag(TimelineScope.workBuddyInstance(profile.id))
                         }
                     }
                 }
+                ForEach(ConversationSource.gptSources) { source in
+                    Text(source.rawValue).tag(TimelineScope.product(source))
+                }
+            }.labelsHidden().frame(maxWidth:185).fixedSize()
+                .accessibilityIdentifier("timeline-scope")
+                .help("按来源或已识别的 WorkBuddy 实例过滤；不会切换应用或账号")
+            Spacer(minLength:0)
+            Button { showConnections.toggle() } label:{
+                HStack(spacing:5) {
+                    Image(systemName:"point.3.connected.trianglepath.dotted").foregroundStyle(.secondary)
+                    Text(connectionsNote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    Image(systemName:"chevron.down").font(.system(size:8,weight:.semibold)).foregroundStyle(.secondary)
+                }.padding(.horizontal,6).frame(height:25).contentShape(Rectangle())
+            }.buttonStyle(.plain).focused($connectionsFocused)
+                .modifier(TimelineKeyboardOutline(keyboard:settingsKeyboard.keyboard,focused:connectionsFocused))
+                .accessibilityIdentifier("timeline-connections")
+                .accessibilityLabel("数据来源，"+connectionsNote)
+                .help("查看 Codex、ChatGPT、Dot 连接状态和本机推送设置")
+                .popover(isPresented:$showConnections,arrowEdge:.bottom) {
+                    TimelineConnections(read:monitor,workBuddyCount:vm.visibleProfiles.count)
+                }
+            Button { showQuickSettings.toggle() } label:{
+                Image(systemName:"gearshape").font(.system(size:14,weight:.medium))
+                    .frame(width:29,height:25).contentShape(Rectangle())
+            }.buttonStyle(.plain).focused($gearFocused)
+                .modifier(TimelineKeyboardOutline(keyboard:settingsKeyboard.keyboard,focused:gearFocused))
+                .help("快速设置").accessibilityLabel("快速设置").accessibilityIdentifier("window-quick-settings")
+                .popover(isPresented:$showQuickSettings,arrowEdge:.bottom) {
+                    QuickSettingsCard(vm:vm,showSources:{
+                        showQuickSettings=false; vm.showSourceSettings=true
+                    })
+                }
+        }.font(.system(size:12)).padding(.horizontal,Theme.margin).frame(height:35)
+    }
+
+    private func toolbar(_ items:[TimelineItem],shown:Int)->some View {
+        let counts=items.reduce(into:[RunPhase:Int]()) {$0[$1.phase,default:0]+=1}
+        return HStack(spacing:10) {
+            StatusLegend(counts:counts,selected:timelinePhase,active:!items.isEmpty,hovered:$hoveredPhase) {
+                timelinePhase=$0
             }
-            Divider()
-        }.frame(maxWidth:.infinity,alignment:.leading)
+            Text(items.count==shown ? "共 \(shown)" : "匹配 \(shown) / \(items.count)")
+                .monospacedDigit().foregroundStyle(.secondary).fixedSize()
+                .accessibilityIdentifier("timeline-session-count")
+            Divider().frame(height:17)
+            HStack(spacing:6) {
+                Button("默认展开") { timelineOpen=DeskModel.defaultBuckets }
+                    .help("展开最近 1、3、5、12 小时，折叠其余时段")
+                    .accessibilityIdentifier("board-expand-default")
+                Button("全部展开") { timelineOpen=Set(Bucket.allCases) }.accessibilityIdentifier("board-expand-all")
+                Button("全部折叠") { timelineOpen=[] }.accessibilityIdentifier("board-collapse-all")
+            }.fixedSize()
+        }.font(.system(size:12)).padding(.horizontal,Theme.margin).padding(.vertical,6)
+    }
+
+    private func board(all:[TimelineHour],visible:[TimelineHour])->some View {
+        let counts=all.reduce(into:[Bucket:Int]()) { $0[$1.range,default:0]+=$1.items.count }
+        let filtered=Dictionary(grouping:visible,by:\.range)
+        return ScrollView {
+            LazyVStack(alignment:.leading,spacing:10) {
+                if all.isEmpty {
+                    VStack(alignment:.leading,spacing:7) {
+                        Label("当前范围没有会话",systemImage:"tray").font(.headline)
+                        if vm.visibleProfiles.isEmpty {
+                            Button("设置 WorkBuddy 数据目录…"){vm.showSourceSettings=true}
+                        }
+                        Text("可切回全部来源，或查看右上角的数据连接状态。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(.horizontal,Theme.margin).padding(.vertical,18)
+                }
+                ForEach(Bucket.allCases.filter{counts[$0] != nil},id:\.rawValue) { bucket in
+                    let hours=filtered[bucket] ?? []
+                    let shown=hours.reduce(0){$0+$1.items.count}
+                    let total=counts[bucket] ?? 0
+                    let expanded=timelineOpen.contains(bucket)
+                    VStack(alignment:.leading,spacing:6) {
+                        Button {
+                            if expanded {timelineOpen.remove(bucket)}else{timelineOpen.insert(bucket)}
+                        } label:{
+                            HStack(spacing:8) {
+                                Image(systemName:expanded ? "chevron.down" : "chevron.right").frame(width:10)
+                                Text(bucket.label).font(.system(size:14,weight:.semibold))
+                                Text(bucket.range).foregroundStyle(.secondary)
+                                Text(shown==total ? "\(total) 条" : "\(shown) / \(total) 条")
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                                Spacer()
+                            }.font(.system(size:11)).frame(minHeight:29).contentShape(Rectangle())
+                        }.buttonStyle(.plain).padding(.horizontal,Theme.margin)
+                        if expanded {
+                            if hours.isEmpty {
+                                Text("该时段没有匹配状态的会话").font(.caption).foregroundStyle(.secondary)
+                                    .padding(.horizontal,Theme.margin).padding(.bottom,5)
+                            }
+                            ForEach(hours) { hour in hourRow(hour) }
+                        }
+                        Divider().padding(.horizontal,Theme.margin)
+                    }.accessibilityIdentifier("timeline-range-\(bucket.rawValue)")
+                }
+            }.padding(.vertical,9)
+        }.accessibilityIdentifier("unified-timeline")
+    }
+
+    private func hourRow(_ hour:TimelineHour)->some View {
+        let candidates=hour.cards
+        return VStack(alignment:.leading,spacing:6) {
+            HStack(spacing:7) {
+                Image(systemName:"clock").accessibilityHidden(true)
+                Text(hour.title)
+                Text("· \(hour.items.count) 条").monospacedDigit().foregroundStyle(.tertiary)
+                Spacer()
+            }.font(.system(size:11,weight:.medium)).foregroundStyle(.secondary)
+                .padding(.horizontal,Theme.margin)
+            ScrollView(.horizontal,showsIndicators:true) {
+                LazyHStack(alignment:.top,spacing:Theme.spacing) {
+                    ForEach(candidates) { item in
+                        timelineCard(item,hour:hour).frame(width:Theme.cardMax,height:105)
+                    }
+                }.padding(.horizontal,Theme.margin).padding(.bottom,7)
+            }.frame(height:115)
+        }.accessibilityIdentifier("timeline-hour-\(hour.id)")
+    }
+
+    @ViewBuilder private func timelineCard(_ item:TimelineCard,hour:TimelineHour)->some View {
+        switch item {
+        case let .native(profile,card,state):
+            ActionSessionCard(card:card,phase:state,jumpDisabled:vm.jumpBusy,
+                provenance:"WorkBuddy · "+profile.label,jumpHelp:"在 \(profile.label) 的 WorkBuddy 打开：\(card.title)",
+                open:{vm.jump(card,in:profile)},chooseArt:{chooseIcon(card,in:profile)})
+                .accessibilityIdentifier("timeline-workbuddy-card-"+profile.id)
+        case let .scheduled(profile,entry):
+            GeometryReader { geometry in
+                Button {
+                    burst=BurstSelection(entry:entry,origin:geometry.frame(in:.named("BuddyDeskBoard")),
+                        profile:profile,bucket:hour.range,hour:hour.id)
+                } label:{StackCard(entry:entry,provenance:"WorkBuddy · "+profile.label)}
+                    .buttonStyle(.plain).focusable()
+                    .focused($stackFocus,equals:"\(hour.id):\(profile.id):\(entry.id)")
+                    .accessibilityLabel("WorkBuddy，\(profile.label)，\(entry.title)，\(entry.runs.count) 次定时运行")
+                    .accessibilityIdentifier("schedule-stack").help("展开这小时、这个实例的定时运行")
+            }
+        case let .other(row,state):
+            let card=MonitoredCard(row:row,phase:state)
+            if row.destination != nil {
+                Button { monitor.open(row) } label:{card}
+                    .buttonStyle(.plain).help("在 \(row.source.rawValue) 打开：\(row.title)")
+                    .accessibilityIdentifier("timeline-"+row.source.id+"-card")
+            } else {
+                card.help("此来源没有核实的直接会话链接。")
+                    .accessibilityIdentifier("timeline-"+row.source.id+"-card")
+            }
+        }
     }
 }
 
@@ -2577,9 +2651,50 @@ struct DeskView: View {
         if completedUnread && phase == .completed,let variant=load(id,phase,completedUnread:true){return variant}
         return load(id,phase) ?? (id==GroupArtAllocator.fallback ? nil : load(GroupArtAllocator.fallback,phase))
     }
+    nonisolated static func windowCanAnimate(ordered:Bool,minimized:Bool,appHidden:Bool,
+                                              occlusionVisible:Bool,foregroundKeyOnScreen:Bool)->Bool {
+        ordered && !minimized && !appHidden && (occlusionVisible || foregroundKeyOnScreen)
+    }
     nonisolated static func playbackAllowed(continuous:Bool,motionEnabled:Bool,appActive:Bool,
                                             keyWindow:Bool,windowVisible:Bool,cardVisible:Bool)->Bool {
         motionEnabled && windowVisible && cardVisible && (continuous || (appActive && keyWindow))
+    }
+    enum CompletedPose:Equatable {case standard,unread,unverified}
+    nonisolated static func completionPose(_ phase:RunPhase,_ read:ReadMark)->CompletedPose {
+        guard phase == .completed else{return .standard}
+        switch read {
+        case .unread:return .unread
+        case .seen:return .standard
+        case .unverified:return .unverified
+        }
+    }
+    static func cardClip(_ id:String,_ phase:RunPhase,read:ReadMark)->Clip? {
+        switch completionPose(phase,read) {
+        case .standard:return clip(id,phase)
+        case .unread:return clip(id,phase,completedUnread:true)
+        case .unverified:return neutralCompletion(id)
+        }
+    }
+    private static func neutralCompletion(_ id:String)->Clip? {
+        let key=id+"|completed-unverified"
+        if let result=cache[key]{return result}
+        // The first idle frame has no reading symbol. Use the existing artwork
+        // for a one-shot nod without inventing a read/open state.
+        guard let base=clip(id,.unknown)?.frames.first else{return nil}
+        func lifted(_ px:Int)->CGImage {
+            guard px != 0,
+                  let context=CGContext(data:nil,width:44,height:38,bitsPerComponent:8,bytesPerRow:0,
+                      space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+            else{return base}
+            context.interpolationQuality = .none
+            context.draw(base,in:CGRect(x:0,y:px,width:44,height:38))
+            return context.makeImage() ?? base
+        }
+        let result=Clip(frames:[base,lifted(1),lifted(2),lifted(1),base],
+                        times:[0.10,0.11,0.14,0.11,0.17],hold:4,loop:false)
+        if cache.count>=192,let old=cache.keys.first{cache.removeValue(forKey:old)}
+        cache[key]=result
+        return result
     }
     static func hasUnreadCompletion(_ id:String)->Bool {
         guard let a=load(id,.completed,completedUnread:true) else{return false}
@@ -2601,32 +2716,85 @@ struct DeskView: View {
     static let shared=TaskSpriteClock()
     private let views=NSHashTable<TaskSpriteView>.weakObjects()
     private var timer:Timer?
-    func synchronize(_ view:TaskSpriteView) {
-        if view.window != nil && view.wantsTicks { views.add(view) } else { views.remove(view) }
-        if !views.allObjects.isEmpty && timer==nil {
-            let clock=Timer(timeInterval:0.070,target:self,selector:#selector(tick),userInfo:nil,repeats:true)
-            clock.tolerance=0.012
-            RunLoop.main.add(clock,forMode:.common)
-            timer=clock
+    private var observations:[NSObjectProtocol]=[]
+    private var runningObservers=false
+    var tickPendingForFixture:Bool {timer != nil}
+
+    private func observeVisibleChanges() {
+        guard !runningObservers else{return}
+        runningObservers=true
+        let names:[Notification.Name]=[
+            NSWindow.didChangeOcclusionStateNotification,NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,NSWindow.didResizeNotification,
+            NSApplication.didHideNotification,NSApplication.didUnhideNotification,
+            NSApplication.didBecomeActiveNotification,NSApplication.didResignActiveNotification,
+            NSView.boundsDidChangeNotification
+        ]
+        for name in names {
+            observations.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] event in
+                if name==NSView.boundsDidChangeNotification && !(event.object is NSClipView) {return}
+                Task { @MainActor in self?.wakeIfVisible() }
+            })
         }
-        if views.allObjects.isEmpty {timer?.invalidate();timer=nil}
+        observations.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName:NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,object:nil,queue:.main
+        ) { [weak self] _ in Task { @MainActor in self?.wakeIfVisible() } })
     }
+    func synchronize(_ view:TaskSpriteView) {
+        if view.window != nil && view.wantsTicks {views.add(view)} else {views.remove(view)}
+        if !views.allObjects.isEmpty {observeVisibleChanges()}
+        if views.allObjects.isEmpty {stop()}
+        else {wakeIfVisible()}
+    }
+    private func wakeIfVisible() {
+        guard timer==nil,!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              views.allObjects.contains(where:{$0.readyToAnimate}) else{return}
+        let clock=Timer(timeInterval:0.070,target:self,selector:#selector(tick),userInfo:nil,repeats:true)
+        clock.tolerance=0.012
+        RunLoop.main.add(clock,forMode:.common)
+        timer=clock
+    }
+    private func stop(){timer?.invalidate();timer=nil}
     @objc private func tick() {
-        let on = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let enabled = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let now=ProcessInfo.processInfo.systemUptime
-        for view in views.allObjects{view.update(at:now,globallyActive:on)}
-        if views.allObjects.isEmpty {timer?.invalidate();timer=nil}
+        var hasLiveAnimation=false
+        for view in views.allObjects {
+            let draws=view.update(at:now,globallyActive:enabled)
+            hasLiveAnimation = hasLiveAnimation || draws
+            if !view.wantsTicks {views.remove(view)}
+        }
+        // Keep participants weakly registered so scrolling or reopening the
+        // board can wake them, but don't poll continually while off screen.
+        if !hasLiveAnimation {stop()}
     }
 }
 
 @MainActor final class TaskSpriteView:NSView {
     private var phase:RunPhase?
     private var character=GroupArtAllocator.fallback
-    private var completedUnread=false
+    private var pose:TaskSprite.CompletedPose = .standard
+    private var motionEnabled=true
     private var currentClip:TaskSprite.Clip?
     private var began:TimeInterval?
     private var shown=0
     private var hoverPreview=false
+    func setMotionEnabled(_ enabled:Bool) {
+        guard enabled != motionEnabled else{return}
+        motionEnabled=enabled
+        if let clip=currentClip {
+            began=nil;shown=clip.hold
+            if enabled && hoverPreview && !clip.loop && canPlay(!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,continuous:false) {
+                began=ProcessInfo.processInfo.systemUptime;shown=0
+            }
+            needsDisplay=true
+        }
+        TaskSpriteClock.shared.synchronize(self)
+    }
+    var fixtureObservation:(phase:RunPhase?,frame:Int,visible:Bool,clip:Bool) {
+        (phase,shown,readyToAnimate,currentClip != nil)
+    }
     func setHoverPreview(_ enabled:Bool) {
         guard enabled != hoverPreview else{return}
         hoverPreview=enabled
@@ -2642,29 +2810,39 @@ struct DeskView: View {
         TaskSpriteClock.shared.synchronize(self)
     }
     var wantsTicks:Bool {
-        guard let phase,currentClip != nil else{return false}
-        return phase == .running || began != nil
+        guard motionEnabled,let clip=currentClip else{return false}
+        return clip.loop || began != nil
     }
-    private func canPlay(_ motionEnabled:Bool,continuous:Bool)->Bool {
-        guard motionEnabled,let window else{return false}
+    var readyToAnimate:Bool {
+        guard wantsTicks,let clip=currentClip else{return false}
+        return canPlay(!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,continuous:clip.loop)
+    }
+    private func canPlay(_ systemMotionAllowed:Bool,continuous:Bool)->Bool {
+        guard motionEnabled,systemMotionAllowed,let window else{return false}
         let app=NSApplication.shared
-        let windowVisible=window.isVisible && !window.isMiniaturized && !app.isHidden &&
-            window.occlusionState.contains(.visible)
+        let unoccluded=window.occlusionState.contains(.visible)
+        // Some desktops temporarily omit .visible even for their key window.
+        // The fallback is only for a proved foreground, on-screen app window;
+        // occluded background, hidden, and minimized windows still do not tick.
+        let focusedOnScreen = !unoccluded && app.isActive && window.isKeyWindow && window.isOnActiveSpace
+            && (window.screen?.frame.intersects(window.frame) == true)
+        let windowVisible=TaskSprite.windowCanAnimate(ordered:window.isVisible,minimized:window.isMiniaturized,
+            appHidden:app.isHidden,occlusionVisible:unoccluded,foregroundKeyOnScreen:focusedOnScreen)
         var cardVisible=windowVisible && !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty
         if cardVisible,let scroll=enclosingScrollView,let doc=scroll.documentView {
             cardVisible=scroll.documentVisibleRect.intersects(doc.convert(bounds,from:self))
         }
-        return TaskSprite.playbackAllowed(continuous:continuous,motionEnabled:motionEnabled,
+        return TaskSprite.playbackAllowed(continuous:continuous,motionEnabled:motionEnabled && systemMotionAllowed,
             appActive:app.isActive,keyWindow:window.isKeyWindow,windowVisible:windowVisible,cardVisible:cardVisible)
     }
     func configure(_ next:RunPhase,character id:String,readMark:ReadMark) {
-        let raised=TaskSprite.usesCompletedUnread(next,readMark)
-        guard phase != next || character != id || completedUnread != raised else{return}
+        let nextPose=TaskSprite.completionPose(next,readMark)
+        guard phase != next || character != id || pose != nextPose else{return}
         let changed=phase != nil
         phase=next
         character=id
-        completedUnread=raised
-        currentClip=TaskSprite.clip(id,next,completedUnread:raised)
+        pose=nextPose
+        currentClip=TaskSprite.cardClip(id,next,read:readMark)
         began=nil
         if let clip=currentClip {
             shown=clip.hold
@@ -2679,24 +2857,32 @@ struct DeskView: View {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window==nil {began=nil;if let clip=currentClip{shown=clip.hold};needsDisplay=true}
+        else {
+            var parent=superview
+            while let ancestor=parent {
+                if let viewport=ancestor as? NSClipView {viewport.postsBoundsChangedNotifications=true}
+                parent=ancestor.superview
+            }
+        }
         TaskSpriteClock.shared.synchronize(self)
     }
-    func update(at now:TimeInterval,globallyActive:Bool) {
-        guard phase != nil,let clip=currentClip else{return}
+    func update(at now:TimeInterval,globallyActive:Bool)->Bool {
+        guard phase != nil,let clip=currentClip else{return false}
         let next:Int
-        if canPlay(globallyActive,continuous:clip.loop) {
+        let visible=canPlay(globallyActive,continuous:clip.loop)
+        if visible {
             if clip.loop && began==nil {began=now}
             if let began {
                 let elapsed=max(0,now-began)
                 next=clip.frame(elapsed:elapsed)
-                if !clip.loop && elapsed>=clip.duration {self.began=nil;TaskSpriteClock.shared.synchronize(self)}
+                if !clip.loop && elapsed>=clip.duration {self.began=nil}
             } else {next=clip.hold}
         } else {
             began=nil
             next=clip.hold
-            if !clip.loop {TaskSpriteClock.shared.synchronize(self)}
         }
         if shown != next {shown=next;needsDisplay=true}
+        return visible && wantsTicks
     }
     override func hitTest(_ point:NSPoint)->NSView? {nil}
     override func draw(_ dirtyRect:NSRect) {
@@ -2707,17 +2893,27 @@ struct DeskView: View {
     }
 }
 
+private struct TaskSpriteMotionKey:EnvironmentKey {static let defaultValue=true}
+extension EnvironmentValues {
+    var taskSpriteMotionEnabled:Bool {
+        get{self[TaskSpriteMotionKey.self]}
+        set{self[TaskSpriteMotionKey.self]=newValue}
+    }
+}
 struct TaskSpriteBadge:NSViewRepresentable {
+    @Environment(\.taskSpriteMotionEnabled) private var motionEnabled
     let phase:RunPhase
     let character:String
     let readMark:ReadMark
     var hoverPreview=false
     func makeNSView(context:Context)->TaskSpriteView {
         let view=TaskSpriteView()
+        view.setMotionEnabled(motionEnabled)
         view.configure(phase,character:character,readMark:readMark)
         return view
     }
     func updateNSView(_ view:TaskSpriteView,context:Context) {
+        view.setMotionEnabled(motionEnabled)
         view.configure(phase,character:character,readMark:readMark)
         view.setHoverPreview(hoverPreview)
     }
@@ -2807,12 +3003,13 @@ struct ActionSessionCard:View {
     let phase:RunPhase
     var wide=false
     var jumpDisabled=false
+    var provenance:String?=nil
     let jumpHelp:String
     let open:()->Void
     var chooseArt:(()->Void)?=nil
     var body:some View {
         Button(action:open) {
-            SessionCard(card:card,phase:phase,wide:wide,reserveArt:chooseArt != nil)
+            SessionCard(card:card,phase:phase,wide:wide,reserveArt:chooseArt != nil,provenance:provenance)
         }.buttonStyle(.plain).disabled(jumpDisabled).help(jumpHelp)
             .overlayPreferenceValue(ArtAnchor.self) { anchor in
                 if let anchor,let chooseArt {
@@ -2938,6 +3135,7 @@ struct SessionCard: View {
     let phase:RunPhase
     var wide:Bool=false
     var reserveArt=false
+    var provenance:String?=nil
     private var emphasis:RunPhase.ColorEmphasis? {phase.emphasis(scheme)}
     private var statusLabel:some View {
         let ink=emphasis.map {Theme.hex($0.ink)} ?? phase.tint(scheme)
@@ -2954,7 +3152,8 @@ struct SessionCard: View {
     var body:some View {
         VStack(alignment:.leading,spacing:5) {
             HStack(spacing:5) {
-                statusLabel
+                statusLabel.fixedSize()
+                if let provenance {TimelineSourceStamp(label:provenance)}
                 if card.historicalStatus {
                     Text("历史状态").font(.system(size:9)).foregroundStyle(.secondary)
                         .help("来自 WorkBuddy 保存的历史会话状态")
@@ -3004,7 +3203,7 @@ struct SessionCard: View {
     }
 }
 @MainActor final class StatusMenuController:NSObject,NSMenuDelegate {
-    let menu=NSMenu(title:"BuddyDesk")
+    let menu=NSMenu(title:"AgentDesk")
     let themeMenu=NSMenu(title:"主题")
     let scheduleItem=NSMenuItem(title:"显示定时任务会话",action:nil,keyEquivalent:"")
     private let vm:DeskModel
@@ -3026,7 +3225,7 @@ struct SessionCard: View {
             menu.addItem(item)
             return item
         }
-        _=add("打开 BuddyDesk",#selector(revealBoard(_:)))
+        _=add("打开 AgentDesk",#selector(revealBoard(_:)))
         menu.addItem(.separator())
         scheduleItem.target=self
         scheduleItem.action=#selector(toggleSchedules(_:))
@@ -3041,7 +3240,7 @@ struct SessionCard: View {
             themeMenu.addItem(item)
         }
         menu.addItem(.separator())
-        _=add("退出 BuddyDesk",#selector(quit(_:)))
+        _=add("退出 AgentDesk",#selector(quit(_:)))
         syncCheckmarks()
     }
     func menuWillOpen(_ menu:NSMenu) {syncCheckmarks()}
@@ -3071,11 +3270,11 @@ struct SessionCard: View {
     private var statusMenu:StatusMenuController?
     func applicationDidFinishLaunching(_ notification: Notification) {
         let vm = DeskModel(home: FileManager.default.homeDirectoryForCurrentUser)
-        if let icon=BuddyAppIcon.image(size:128) {NSApplication.shared.applicationIconImage=icon}
+        if let icon=AgentDeskIcon.image(size:128) {NSApplication.shared.applicationIconImage=icon}
         board = vm
         let created = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 680),
             styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-        created.title = "BuddyDesk"
+        created.title = "AgentDesk"
         created.contentView = NSHostingView(rootView: DeskView(vm: vm))
         created.isReleasedWhenClosed = false
         created.center()
@@ -3083,10 +3282,10 @@ struct SessionCard: View {
         installAppMenu()
         let status=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
         if let button=status.button {
-            button.image=BuddyAppIcon.menuGlyph()
+            button.image=AgentDeskIcon.menuGlyph()
             button.imagePosition = .imageOnly
-            button.toolTip="BuddyDesk 菜单"
-            button.setAccessibilityLabel("BuddyDesk 菜单")
+            button.toolTip="AgentDesk 菜单"
+            button.setAccessibilityLabel("AgentDesk 菜单")
             button.setAccessibilityIdentifier("menubar-quick-settings")
         }
         let controls=StatusMenuController(vm:vm,showBoard:{ [weak self] in self?.show() },
@@ -3099,19 +3298,19 @@ struct SessionCard: View {
     func installAppMenu() {
         let app=NSApplication.shared
         let bar=app.mainMenu ?? NSMenu(title:"主菜单")
-        let appItem=bar.items.first ?? NSMenuItem(title:"BuddyDesk",action:nil,keyEquivalent:"")
+        let appItem=bar.items.first ?? NSMenuItem(title:"AgentDesk",action:nil,keyEquivalent:"")
         if !bar.items.contains(where:{$0===appItem}) {bar.addItem(appItem)}
-        let section=appItem.submenu ?? NSMenu(title:"BuddyDesk")
+        let section=appItem.submenu ?? NSMenu(title:"AgentDesk")
         appItem.submenu=section
         let settings=NSMenuItem(title:"设置…",action:#selector(showPreferences(_:)),keyEquivalent:",")
         settings.keyEquivalentModifierMask = [.command]
         settings.target=self
         if section.items.isEmpty {
-            section.addItem(withTitle:"关于 BuddyDesk",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
+            section.addItem(withTitle:"关于 AgentDesk",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
             section.addItem(.separator())
             section.addItem(settings)
             section.addItem(.separator())
-            section.addItem(withTitle:"退出 BuddyDesk",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+            section.addItem(withTitle:"退出 AgentDesk",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         } else {
             section.insertItem(settings,at:min(2,section.items.count))
         }
@@ -3134,7 +3333,45 @@ func check(_ value: @autoclosure () -> Bool, _ name: String) {
     if !value() { fputs("FAIL: \(name)\n", stderr); exit(1) }
     print("PASS: \(name)")
 }
-if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 < CommandLine.arguments.count {
+if let index=CommandLine.arguments.firstIndex(of:"--sprite-ui-test"),index+1<CommandLine.arguments.count {
+    MainActor.assumeIsolated { SpriteAnimationTests.run(URL(fileURLWithPath:CommandLine.arguments[index+1],isDirectory:true),interactive:true) }
+} else if CommandLine.arguments.contains("--sprite-test") {
+    MainActor.assumeIsolated { SpriteAnimationTests.run(nil,interactive:false) }
+} else if CommandLine.arguments.contains("--brand-test") {
+    MainActor.assumeIsolated { AgentDeskBrandTest.run() }
+} else if CommandLine.arguments.contains("--timeline-test") {
+    MainActor.assumeIsolated { UnifiedTimelineTests.run() }
+} else if CommandLine.arguments.contains("--timeline-ui-fixture") {
+    MainActor.assumeIsolated { UnifiedTimelineTests.runFixtureApp() }
+} else if let flag=CommandLine.arguments.firstIndex(of:"--render-conversations"), flag+1 < CommandLine.arguments.count {
+    try MainActor.assumeIsolated {
+        try UnifiedTimelineTests.render(URL(fileURLWithPath:CommandLine.arguments[flag+1],isDirectory:true))
+    }
+} else if CommandLine.arguments.contains("--conversation-probe") {
+    // Counters only. Never print an ID, a name, or conversation text.
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    let now = Date()
+    for source in ConversationSource.allCases where source != .workBuddy {
+        let start = ProcessInfo.processInfo.systemUptime
+        let snap = ConversationFiles.load(source,home:home,now:now)
+        let ms = (ProcessInfo.processInfo.systemUptime-start)*1000
+        let known = snap.rows.filter { $0.phase(at:now) != .unknown }.count
+        print("\(source.rawValue) mode=\(snap.mode) rows=\(snap.rows.count) historical=\(snap.rows.filter(\.phaseIsHistorical).count) known=\(known) readMs=\(Int(ms.rounded(.up)))")
+    }
+    MainActor.assumeIsolated {
+        let link = URL(string:"codex://threads/11111111-1111-4111-8111-111111111111")!
+        let target = NSWorkspace.shared.urlForApplication(toOpen:link)
+        let verified = target.map(ConversationMonitor.verifiedClient) ?? false
+        print("Handler found=\(target != nil); client signature=\(ConversationMonitor.verifiedClient(URL(fileURLWithPath:"/Applications/ChatGPT.app")))")
+        print("Codex registered signed handler=\(verified); link was not dispatched")
+    }
+} else if CommandLine.arguments.contains("--dot-events-test") {
+    MainActor.assumeIsolated { DotTaskEventTests.run(realExpiry:CommandLine.arguments.contains("--dot-real-expiry")) }
+} else if CommandLine.arguments.contains("--bridge-test") {
+    MainActor.assumeIsolated { ConversationBridgeTests.run(waitForRealExpiry:CommandLine.arguments.contains("--bridge-real-expiry")) }
+} else if CommandLine.arguments.contains("--conversation-test") {
+    MainActor.assumeIsolated { ConversationTests.run() }
+} else if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 < CommandLine.arguments.count {
     let instance=CommandLine.arguments[flag+1]
     let sessionID=CommandLine.arguments[flag+2]
     guard let profile=Profile.supported.first(where:{$0.id==instance}), UUID(uuidString:sessionID) != nil else { fatalError("invalid local fixture selector") }
@@ -3239,12 +3476,12 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
             check(app.sendAction(action,to:item.target,from:item),"AppKit dispatches "+item.title)
         }
         let rows=controller.menu.items.filter{!$0.isSeparatorItem}
-        check(rows.map(\.title)==["打开 BuddyDesk","显示定时任务会话","主题","退出 BuddyDesk"],
+        check(rows.map(\.title)==["打开 AgentDesk","显示定时任务会话","主题","退出 AgentDesk"],
               "native status menu keeps four concise rows")
         check(rows[2].submenu===controller.themeMenu && controller.scheduleItem.state == .on,
               "native menu shows the shared setting and theme submenu")
         dispatch(rows[0])
-        check(didOpen,"native menu opens BuddyDesk directly")
+        check(didOpen,"native menu opens AgentDesk directly")
         dispatch(controller.scheduleItem)
         check(!model.showScheduled && controller.scheduleItem.state == .off,"native menu action toggles the board preference")
         model.setShowScheduled(true)
@@ -3255,7 +3492,7 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
               "native theme choice changes shared state and the selected checkmark")
         dispatch(rows[3])
         check(didQuit,"native menu keeps the quit command")
-        guard let bytes=BuddyAppIcon.image(size:64)?.tiffRepresentation,let bitmap=NSBitmapImageRep(data:bytes) else {
+        guard let bytes=AgentDeskIcon.image(size:64)?.tiffRepresentation,let bitmap=NSBitmapImageRep(data:bytes) else {
             fatalError("cannot rasterize rounded app icon")
         }
         let gridWidth=bitmap.pixelsWide,gridHeight=bitmap.pixelsHigh
@@ -3312,8 +3549,8 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
         preview.restoreDefaultExpansion(in:p)
         check(preview.openBuckets[p]==[.lastHour,.oneToThree,.threeToFive,.fiveToTwelve] &&
               preview.openBuckets[other]==[.older],"default expansion restores only the current instance's four recent buckets")
-        let glyph=BuddyAppIcon.menuGlyph()
-        check(glyph.isTemplate && glyph.size.width==17 && !((BuddyAppIcon.image(size:18)?.isTemplate) ?? true),
+        let glyph=AgentDeskIcon.menuGlyph()
+        check(glyph.isTemplate && glyph.size.width==17 && !((AgentDeskIcon.image(size:18)?.isTemplate) ?? true),
               "menu uses a monochrome system template while the window icon stays full-color")
         let delegate=DeskDelegate()
         delegate.installAppMenu()
@@ -3501,7 +3738,7 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
         check(!reopened.showScheduled && reopened.shade == .dark,"schedule and theme preferences survive reopening")
         reopened.setShowScheduled(true)
         check(BoardEntry.inBucket(reopened.visibleSessions(mixed)).first?.runs.count==2,"show restores the exact original stack")
-        check(BuddyAppIcon.image(size:17)?.size.width==17 && BuddyAppIcon.image(size:18)?.isTemplate==false,"both native surfaces load the real bundled icon")
+        check(AgentDeskIcon.image(size:17)?.size.width==17 && AgentDeskIcon.image(size:18)?.isTemplate==false,"both native surfaces load the real bundled icon")
     }
 
 
@@ -3826,7 +4063,7 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
         check(model.snapshots[b]?.sessions.first?.readMark == .unverified, "old/default zero is not evidence that a session was opened")
         apply("UPDATE sessions SET unread=1 WHERE id='same';")
         let tUnread=ProcessInfo.processInfo.systemUptime
-        check(wait(1){model.snapshots[b]?.sessions.first?.readMark == .unread},"committed WorkBuddy unread row appears without clicking BuddyDesk")
+        check(wait(1){model.snapshots[b]?.sessions.first?.readMark == .unread},"committed WorkBuddy unread row appears without clicking AgentDesk")
         let unreadMS=(ProcessInfo.processInfo.systemUptime-tUnread)*1000
         check(model.snapshots[b]?.sessions.first.map {TaskSprite.usesCompletedUnread(.completed,$0.readMark)} == true,
             "WorkBuddy unread drives completed-card palm")
@@ -3885,7 +4122,7 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
                    ("巧克力 · 未读","chocolate",.unread),("巧克力 · 已读","chocolate",.seen)]
         for shade in [Shade.light,Shade.dark] {
             let board=VStack(alignment:.leading,spacing:12) {
-                Text("BuddyDesk · 完成未读举手").font(.system(size:18,weight:.semibold))
+                Text("AgentDesk · 完成未读举手").font(.system(size:18,weight:.semibold))
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:9),count:4),alignment:.leading,spacing:9) {
                     ForEach(items.indices,id:\.self) { i in
                         let (title,sprite,mark)=items[i]
@@ -3909,7 +4146,7 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
             guard let rep=host.bitmapImageRepForCachingDisplay(in:bounds) else{throw CocoaError(.fileWriteUnknown)}
             host.cacheDisplay(in:bounds,to:rep)
             guard let data=rep.representation(using:.png,properties:[:]) else{throw CocoaError(.fileWriteUnknown)}
-            let file=output.appendingPathComponent("BuddyDesk-像素小人-\(shade.rawValue).png")
+            let file=output.appendingPathComponent("AgentDesk-像素小人-\(shade.rawValue).png")
             try data.write(to:file)
             print("PIXEL_TRIAL_RENDER \(file.lastPathComponent)")
         }
@@ -3924,7 +4161,7 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
         let p=Profile.supported[0]
         let titles=["会话管理看板 · 验证隔离","检查增量同步游标","整理系统接口验收记录","桌面窗口交互回归","更新工作台配置","核对项目交接文档","优化会话状态样式","验证只读采集边界","调试时间分区","整理测试结果"]
         let offsets: [Double] = [0.2,0.37,0.55,0.72,0.80,0.89,0.95,1.2,1.7,2.1,2.4,2.9,3.4,4.7,6.5,10.3,15,35,90]
-        let all=offsets.enumerated().map { i,age in Session(id:"fixture-\(i)",workspace:["BuddyDesk","项目交付","测试台"][i%3],title:titles[i%titles.count],time:now.addingTimeInterval(-age*3600),status:RunPhase.allCases[i%RunPhase.allCases.count],groupLabel:i%3==0 ? "示例协作组" : (i%3==1 ? "很长的示例项目协作组名称用于检查截断" : nil)) }
+        let all=offsets.enumerated().map { i,age in Session(id:"fixture-\(i)",workspace:["AgentDesk","项目交付","测试台"][i%3],title:titles[i%titles.count],time:now.addingTimeInterval(-age*3600),status:RunPhase.allCases[i%RunPhase.allCases.count],groupLabel:i%3==0 ? "示例协作组" : (i%3==1 ? "很长的示例项目协作组名称用于检查截断" : nil)) }
         vm.snapshots[p]=Snapshot(sessions:all,accessible:true,truncatedFiles:0,scannedFiles:all.count)
         for (w,h) in [(2560,1440),(1920,1080),(1440,900),(1280,800),(1024,768),(700,610),(640,610)] {
             for shade in [Shade.light,Shade.dark] {
@@ -3944,7 +4181,7 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
                 rep.size=bounds.size
                 host.cacheDisplay(in:bounds,to:rep)
                 guard let png=rep.representation(using:.png,properties:[:]) else { throw CocoaError(.fileWriteUnknown) }
-                let file=output.appendingPathComponent("BuddyDesk-\(shade.rawValue)-\(w)x\(h)-fixture.png")
+                let file=output.appendingPathComponent("AgentDesk-\(shade.rawValue)-\(w)x\(h)-fixture.png")
                 try png.write(to:file)
                 print("RENDER: \(file.lastPathComponent) \(rep.pixelsWide)x\(rep.pixelsHigh)")
             }
@@ -3960,7 +4197,7 @@ if let flag=CommandLine.arguments.firstIndex(of:"--assert-local-phase"), flag+3 
     for (pid,sid) in pairs {
         guard UUID(uuidString:sid) != nil,let p=Profile.supported.first(where:{$0.id==pid}) else{fatalError("invalid fixture selector")}
         if snapshots[pid]==nil {snapshots[pid]=History.snapshot(for:p,at:h)}
-        check(snapshots[pid]?.sessions.contains(where:{$0.id==sid}) == true,"actual session has a BuddyDesk card")
+        check(snapshots[pid]?.sessions.contains(where:{$0.id==sid}) == true,"actual session has an AgentDesk card")
     }
     var mapping=GroupArtAllocator()
     mapping.reconcile(snapshots.compactMapValues(\.groupMembership),pools:GroupArtCatalog.pools)
