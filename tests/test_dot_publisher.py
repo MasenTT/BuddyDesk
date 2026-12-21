@@ -12,7 +12,10 @@ import tempfile
 import threading
 import time
 
-prog = str(Path(__file__).resolve().parents[1] / "scripts/report-dot-task.py")
+provider = sys.argv[1] if len(sys.argv)>1 else "Dot"
+assert provider in ("Dot","ChatGPT Work")
+stem = "dot" if provider=="Dot" else "chatgpt-work"
+prog = str(Path(__file__).resolve().parents[1] / f"scripts/report-{stem}-task.py")
 assert Path(prog).is_file(), "Dot task sender is not installed"
 
 with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="ad-pub.") as tmp:
@@ -20,11 +23,11 @@ with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="ad-pub.") as tmp:
     folder = home / "Library/Application Support/BuddyDesk/Bridge"
     folder.mkdir(mode=0o700, parents=True)
     event = home / "event.json"
-    endpoint = folder / "dot.sock"
+    endpoint = folder / (stem+".sock")
     scope = "ab" * 32
     def make_event(**extra):
         now = int(time.time() * 1000)
-        item = dict(version=2, source="Dot", accountScope=scope,
+        item = dict(version=2, source=provider, accountScope=scope,
                     eventId="22222222-2222-4222-8222-222222222222",
                     taskId="33333333-3333-4333-8333-333333333333",
                     revision=1, state="running", occurredAtMs=now, sentAtMs=now)
@@ -42,14 +45,14 @@ with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="ad-pub.") as tmp:
     assert reply.returncode != 0 and sec<0.65
     print(f"PASS: Offline publisher returns once ({sec*1000:.0f} ms)")
     key=os.urandom(32)
-    descriptor=folder/"dot.json"
+    descriptor=folder/(stem+".json")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         server.bind(str(endpoint));endpoint.chmod(0o600);server.listen(2);server.settimeout(1.5)
         # Resolve the accepted spelling only after it is proven to name this same Unix socket.
         bind_name=Path(str(endpoint).removeprefix("/private"))
         assert bind_name.samefile(endpoint)
-        descriptor.write_text(json.dumps(dict(version=1, source="Dot", endpoint=str(bind_name),
-                                               capability="dot-task-events-v2", keyBase64=base64.b64encode(key).decode())),
+        descriptor.write_text(json.dumps(dict(version=1, source=provider, endpoint=str(bind_name),
+                                               capability=stem+"-events-v2" if provider=="ChatGPT Work" else "dot-task-events-v2", keyBase64=base64.b64encode(key).decode())),
                               encoding="utf-8")
         descriptor.chmod(0o600)
         reply, sec=send()
@@ -101,4 +104,4 @@ with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="ad-pub.") as tmp:
         thread.join(2)
         assert checked==[True] and reply.returncode==0 and sec<0.66,(reply.stderr,sec)
         print(f"PASS: Valid producer payload is signed and succeeds ({sec*1000:.0f} ms)")
-print("DOT_PUBLISHER_OK")
+print("DOT_PUBLISHER_OK" if provider=="Dot" else "CHATGPT_WORK_PUBLISHER_OK")

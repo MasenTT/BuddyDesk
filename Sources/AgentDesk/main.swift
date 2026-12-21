@@ -2351,6 +2351,8 @@ struct DeskView: View {
             }
         }
         .sheet(isPresented:$vm.showSourceSettings) {WorkBuddySourceSettings(vm:vm)}
+        .sheet(isPresented:$monitor.showChatGPTBookmarks) {ChatGPTBookmarkSheet(monitor:monitor)}
+        .onChange(of:monitor.showChatGPTBookmarks) { if $0 {showConnections=false} }
         .onChange(of:vm.showSourceSettings) { if $0 {showQuickSettings=false} }
         .sheet(item:$choosingArt) { choice in
             GroupArtPicker(choice:choice) { id in
@@ -2372,7 +2374,7 @@ struct DeskView: View {
         .background(Theme.hex(theme == .dark ? 0x12161C : 0xF7F8FA))
         .environment(\.colorScheme,theme)
         .environment(\.taskSpriteMotionEnabled,vm.spriteMotion)
-        .onAppear { settingsKeyboard.start(); vm.startWatching(); vm.refresh(); monitor.restoreConfiguredBridges(); monitor.refresh(); monitor.refreshLocalClientPresence() }
+        .onAppear { settingsKeyboard.start(); vm.startWatching(); vm.refresh(); monitor.restoreConfiguredBridges(); monitor.loadChatGPTBookmarks(); monitor.refresh(); monitor.refreshLocalClientPresence() }
         .onChange(of:sourceItems) { _ in anchor=Date() }
         .onDisappear {settingsKeyboard.stop()}
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in
@@ -2406,7 +2408,7 @@ struct DeskView: View {
 
     private var connectionsNote:String {
         [ConversationSource.chatGPT,.dot].map { source in
-            "\(source.rawValue) \(monitor.status(source).badge(for:source))"
+            source == .chatGPT ? "ChatGPT Work "+monitor.chatGPTWorkBadge : source.rawValue+" "+monitor.status(source).badge(for:source)
         }.joined(separator:" · ")
     }
 
@@ -2575,6 +2577,11 @@ struct DeskView: View {
                 Button { monitor.open(row) } label:{card}
                     .buttonStyle(.plain).help("在 \(row.source.rawValue) 打开：\(row.title)")
                     .accessibilityIdentifier("timeline-"+row.source.id+"-card")
+                    .contextMenu {
+                        if row.pinnedPrivateLink {
+                            Button("从看板移除链接",role:.destructive) {monitor.message=monitor.removeChatGPTBookmark(row.id)}
+                        }
+                    }
             } else {
                 card.help("此来源没有核实的直接会话链接。")
                     .accessibilityIdentifier("timeline-"+row.source.id+"-card")
@@ -3365,6 +3372,10 @@ if let index=CommandLine.arguments.firstIndex(of:"--sprite-ui-test"),index+1<Com
         print("Handler found=\(target != nil); client signature=\(ConversationMonitor.verifiedClient(URL(fileURLWithPath:"/Applications/ChatGPT.app")))")
         print("Codex registered signed handler=\(verified); link was not dispatched")
     }
+} else if CommandLine.arguments.contains("--chatgpt-links-test") {
+    MainActor.assumeIsolated { ChatGPTIntegrationTests.links() }
+} else if CommandLine.arguments.contains("--chatgpt-work-test") {
+    MainActor.assumeIsolated { ChatGPTIntegrationTests.work() }
 } else if CommandLine.arguments.contains("--dot-events-test") {
     MainActor.assumeIsolated { DotTaskEventTests.run(realExpiry:CommandLine.arguments.contains("--dot-real-expiry")) }
 } else if CommandLine.arguments.contains("--bridge-test") {

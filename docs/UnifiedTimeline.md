@@ -20,7 +20,9 @@ WorkBuddy 延续原分组角色与双击选择；其他来源按可核实的任�
 - **Dot 本机任务上报**独立于快照推送，见 [使用和授权边界](DotTaskReports.md)。
 - **OpenAI 上游尚未接入**。不能用 ChatGPT 登录、API Conversations 或 API webhooks 顶替私人 ChatGPT / Dot 会话订阅。[Sign in with ChatGPT](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) 的身份和用量授权不授予 ChatGPT 会话访问；[导出聊天记录](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data) 不是实时数据。[MCP Events](https://developers.openai.com/plugins/build/mcp-events) 是三方插件向 ChatGPT 报告其自己的事件，不是 ChatGPT 把用户会话事件发给插件。AgentDesk 不使用 Cookie、WebStorage、私有 HTTP 接口、共享会话内容或重新登录的变通方式。
 
-## ChatGPT 本机快照推送协议（v1）
+## 历史 ChatGPT 本机快照推送协议（v1）
+
+0.7.5 提供[手动链接与 Work 专用事件](ChatGPTOptIn.md)；继续接受手动导入的 v1 快照，不会把 0.7.4 的 v1 接收权限静默切换成 Work 配对。
 
 这部分不是给所有人开启的外部网络服务。默认关闭，需要用户明确启用。Dot 0.7.4 改用独立的[任务上报协议](DotTaskReports.md)，不接受 v1 快照推送。采用 macOS Unix 域套接字（没有监听 TCP）；校验进程本机 UID、来源独立凭证和固定账户范围。只有本机同一用户可读取配对目录中的专用配置。未验证官方账户；授权上游程序须在**自身**确认是当前用户/工作区且允许下放元数据。
 

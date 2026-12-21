@@ -34,21 +34,27 @@ struct ConversationRow: Identifiable, Equatable, Sendable {
     // Local identifier namespace only; never exported or shown to the user.
     var accountScope:String?
     var explicitTaskReport=false
-    var listKey:String { source.rawValue+"|"+(accountScope ?? "single-local-scope")+"|"+id }
+    var pinnedPrivateLink=false
+    var listKey:String { source.rawValue+"|"+(pinnedPrivateLink ? "explicit-link" : (accountScope ?? "single-local-scope"))+"|"+id }
+    var platformLabel:String {
+        if source == .codex {return "Codex · 本机"}
+        if source == .chatGPT && explicitTaskReport {return "ChatGPT Work"}
+        return source.rawValue
+    }
 
     // An unfinished turn is not a heartbeat. Age only EXPIRES explicit evidence;
     // neither an app process nor an mtime can turn something into a running task.
     func phase(at now: Date) -> RunPhase {
         switch recordedPhase {
         case .running, .planning, .waiting:
-            guard let stamp = phaseDate, now >= stamp, now.timeIntervalSince(stamp) < (explicitTaskReport ? DotTaskEvent.silenceSeconds : 30) else { return .unknown }
+            guard let stamp = phaseDate, now >= stamp, now.timeIntervalSince(stamp) < (explicitTaskReport ? TaskReportEvent.silenceSeconds : 30) else { return .unknown }
         default: break
         }
         return recordedPhase
     }
 
     var destination: URL? {
-        guard let uuid = UUID(uuidString: id)?.uuidString.lowercased() else { return nil }
+        guard !explicitTaskReport,let uuid = UUID(uuidString: id)?.uuidString.lowercased() else { return nil }
         switch source {
         case .codex: return URL(string: "codex://threads/\(uuid)")
         case .chatGPT: return URL(string: "https://chatgpt.com/c/\(uuid)")

@@ -29,6 +29,10 @@ struct ConversationScan: Sendable {
 @MainActor final class ConversationMonitor: ObservableObject {
     @Published private(set) var snapshots: [ConversationSource:ConversationSnapshot] = [:]
     @Published var message: String?
+    @Published private(set) var chatGPTBookmarks:[ChatGPTBookmark]=[]
+    @Published var showChatGPTBookmarks=false
+    private var bookmarkStore:ChatGPTBookmarkStore {ChatGPTBookmarkStore(home:home)}
+
     @Published private(set) var verifiedChatGPTClient=false
     private var lastClientCheck:TimeInterval = -.infinity
     private let home: URL
@@ -49,14 +53,15 @@ struct ConversationScan: Sendable {
     @Published private(set) var bridgeSnapshots:[ConversationSource:ConversationSnapshot]=[:]
     private var bridges:[ConversationSource:BridgeSlot]=[:]
     private var didRestoreBridge=false
-    private func dotTaskMode(_ source:ConversationSource)->Bool {source == .dot && !legacyDotSnapshot}
+    private func taskProvider(_ source:ConversationSource)->TaskReportProvider? {
+        legacyDotSnapshot ? nil : TaskReportProvider.forSource(source)
+    }
     private func bridgeAllowedKey(_ source:ConversationSource)->String {
-        dotTaskMode(source) ? "dotTaskReports.v2.allowed" : "conversationBridge.\(source.id).allowed"
+        taskProvider(source).map{$0.preferenceStem+".allowed"} ?? "conversationBridge.\(source.id).allowed"
     }
     private func bridgeScopeKey(_ source:ConversationSource)->String {
-        dotTaskMode(source) ? "dotTaskReports.v2.scope" : "conversationBridge.\(source.id).scope"
+        taskProvider(source).map{$0.preferenceStem+".scope"} ?? "conversationBridge.\(source.id).scope"
     }
-    private let discardDotLedger="dotTaskReports.v2.discardPending"
 
     func restoreConfiguredBridges() {
         guard !didRestoreBridge else{return}
@@ -70,14 +75,14 @@ struct ConversationScan: Sendable {
     func startBridge(_ source:ConversationSource) {
         guard !fixtureMode,source.isCloud,enabled.contains(source),bridges[source]==nil else{return}
         let uid=UUID()
-        let tasks=dotTaskMode(source)
-        if tasks, defaults?.bool(forKey:discardDotLedger)==true {
-            guard DotTaskJournal.remove(in:home) else {message="未能清除旧任务记录，未重新启用。";return}
-            defaults?.removeObject(forKey:discardDotLedger)
+        let provider=taskProvider(source)
+        if let provider,defaults?.bool(forKey:provider.preferenceStem+".discardPending")==true {
+            guard TaskReportJournal.remove(in:home,provider:provider) else {message="未能清除旧任务记录，未重新启用。";return}
+            defaults?.removeObject(forKey:provider.preferenceStem+".discardPending")
         }
         let pinned=defaults?.string(forKey:bridgeScopeKey(source))
         do {
-            let listener=try LocalConversationBridge(home:home,source:source,expectedAccount:pinned,dotTasks:tasks) { [weak self] data,scope in
+            let listener=try LocalConversationBridge(home:home,source:source,expectedAccount:pinned,taskProvider:provider) { [weak self] data,scope in
                 Task { @MainActor in
                     guard let self,self.bridges[source]?.generation==uid else{return}
                     self.bridges[source]?.lastReceivedUptime=ProcessInfo.processInfo.systemUptime
@@ -100,11 +105,11 @@ struct ConversationScan: Sendable {
     func stopBridge(_ source:ConversationSource) {
         bridges.removeValue(forKey:source)?.listener.stop()
         bridgeSnapshots[source]=nil
-        if dotTaskMode(source) {
-            if DotTaskJournal.remove(in:home) {
-                defaults?.removeObject(forKey:discardDotLedger)
+        if let provider=taskProvider(source) {
+            if TaskReportJournal.remove(in:home,provider:provider) {
+                defaults?.removeObject(forKey:provider.preferenceStem+".discardPending")
             } else {
-                defaults?.set(true,forKey:discardDotLedger)
+                defaults?.set(true,forKey:provider.preferenceStem+".discardPending")
                 message="接收已关闭，但旧记录未能删除。修复本机文件权限后可重新清除。"
             }
         }
@@ -152,7 +157,36 @@ struct ConversationScan: Sendable {
             source != .workBuddy && defaults?.object(forKey:Self.key(source)) as? Bool != false
         })
     }
-    var unifiedRows:[ConversationRow] { UnifiedConversations.rows(ConversationSource.gptSources.map(status)) }
+    var unifiedRows:[ConversationRow] {
+        let reports=ConversationSource.gptSources.map(status)
+        let imported=ConversationSource.gptSources.compactMap{ source in
+            (taskProvider(source) != nil && enabled.contains(source) && bridgeSnapshots[source] != nil) ? snapshots[source] : nil
+        }
+        let links=enabled.contains(.chatGPT) ? chatGPTBookmarks.map(\.row) : []
+        return UnifiedConversations.rows(reports+imported+[.init(mode:.feed,rows:links)])
+    }
+    func loadChatGPTBookmarks() {
+        guard !fixtureMode else{return}
+        switch bookmarkStore.load() {
+        case .success(let records):
+            if chatGPTBookmarks != records {chatGPTBookmarks=records}
+        case .failure:message="无法安全读取本机 ChatGPT 链接。未加载不合规的记录。"
+        }
+    }
+    func addChatGPTBookmark(_ raw:String,alias:String)->String? {
+        guard !fixtureMode else{return "预览不能修改链接。"}
+        do { chatGPTBookmarks=try bookmarkStore.adding(raw,alias:alias);return nil }
+        catch ChatGPTBookmarkStore.Issue.invalidLink {return "只接受 https://chatgpt.com/c/ 开头、没有附加参数的私有会话链接。"}
+        catch ChatGPTBookmarkStore.Issue.duplicate {return "这个会话链接已经在看板里。"}
+        catch ChatGPTBookmarkStore.Issue.limit {return "已达本机 200 条链接上限。"}
+        catch {return "未能安全保存本机链接，未替换原记录。"}
+    }
+    func removeChatGPTBookmark(_ id:String)->String? {
+        guard !fixtureMode else{return "预览不能修改链接。"}
+        do {chatGPTBookmarks=try bookmarkStore.removing(id);return nil}
+        catch {return "移除失败；请核对本机链接存储权限。"}
+    }
+
     func refreshLocalClientPresence() {
         guard !fixtureMode,home.path==NSHomeDirectory() else{return}
         let now=ProcessInfo.processInfo.systemUptime
@@ -173,6 +207,10 @@ struct ConversationScan: Sendable {
         }
     }
 
+    var chatGPTWorkBadge:String {
+        guard enabled.contains(.chatGPT) else{return "已关闭"}
+        return bridgeSnapshots[.chatGPT]?.badge(for:.chatGPT) ?? "未接入"
+    }
     func status(_ source: ConversationSource) -> ConversationSnapshot {
         enabled.contains(source) ? (bridgeSnapshots[source] ?? snapshots[source] ?? .init(mode:.checking)) : .init(mode:.disabled)
     }
@@ -190,7 +228,6 @@ struct ConversationScan: Sendable {
             stopBridge(source)
         }
         defaults?.set(state, forKey:Self.key(source))
-        message = nil
         snapshots[source] = nil
         generations[source] = nil
         refresh()
@@ -202,7 +239,8 @@ struct ConversationScan: Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         // Periodic revalidation also covers a DB busy at the instant of a write.
         if now >= nextRefresh { generations = [:]; nextRefresh = now + 30 }
-        let current = generation, last = generations, root = home, active = enabled.subtracting(bridges.keys)
+        let legacyBridgeSources=bridges.keys.filter{taskProvider($0)==nil}
+        let current = generation, last = generations, root = home, active = enabled.subtracting(legacyBridgeSources)
         working = true
         Task { [weak self] in
             let delta = await Task.detached(priority:.utility) {
@@ -240,14 +278,16 @@ struct ConversationScan: Sendable {
 
     func open(_ row: ConversationRow) {
         let valid:Bool
-        if bridgeSnapshots[row.source] != nil {
+        if row.pinnedPrivateLink {
+            valid=(try? bookmarkStore.load().get().contains(where:{$0.row == row})) == true
+        } else if let live=bridgeSnapshots[row.source],live.mode == .bridgeLive {
             expireLiveSources()
             valid=bridgeSnapshots[row.source]?.mode == .bridgeLive && bridgeSnapshots[row.source]?.rows.contains(row)==true
         } else if let last=generations[row.source] {
             valid=ConversationFiles.paths(row.source,home:home).map(ConversationFiles.stamp)==last
                 && snapshots[row.source]?.rows.contains(row)==true
         } else {valid=false}
-        guard let url = row.destination, enabled.contains(row.source),valid else {
+        guard let url = row.destination, row.pinnedPrivateLink || enabled.contains(row.source),valid else {
             message = "会话信息已变化，正在重新核对。"; refresh(); return
         }
         message = nil
@@ -338,22 +378,33 @@ struct LocalBridgeMenu: View {
                 BoardTimestampText(date:date,prefix:snapshot.mode == .taskJournal ? "上次上报 " : (source.isCloud ? "上次同步 " : "上次读取 "))
                     .font(.system(size:11)).foregroundStyle(.secondary)
             }
+            if source == .chatGPT {
+                Text("ChatGPT Work "+model.chatGPTWorkBadge).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("chatgpt-work-local-state")
+                Button("添加或管理会话链接（\(model.chatGPTBookmarks.count)）") {
+                    model.loadChatGPTBookmarks()
+                    model.showChatGPTBookmarks=true
+                }.accessibilityIdentifier("chatgpt-bookmarks-open")
+                Text("链接只用于打开原会话，不同步聊天、已读或任务状态。")
+                    .font(.system(size:11)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
             Toggle("监听此来源",isOn:Binding(get:{snapshot.mode != .disabled},
                 set:{model.setEnabled($0,for:source)})).toggleStyle(.switch).controlSize(.small)
+                .help("关闭会撤销本机上报配对并清除相关状态；不会删除手动添加的链接。")
             if source.isCloud && snapshot.mode != .disabled {
                 Divider()
                 if model.bridgeSnapshots[source] != nil {
                     Button("在 Finder 中显示配对配置") {model.revealBridgeConfig(source)}
                     Text("配对配置仅供你信任的本机程序使用。不要发给他人或上传。")
                         .font(.system(size:11)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                    Button(source == .dot ? "撤销配对并清除上报记录" : "断开并撤销配对",
+                    Button("撤销配对并清除上报记录",
                            role:.destructive) {model.stopBridge(source)}
                         .accessibilityIdentifier("bridge-revoke-"+source.id)
                 } else {
-                    Button(source == .dot ? "启用 Dot 任务上报" : "启用本机推送") { model.startBridge(source) }
+                    Button(source == .dot ? "启用 Dot 任务上报" : "启用 ChatGPT Work 任务上报") { model.startBridge(source) }
                         .accessibilityIdentifier("bridge-enable-"+source.id)
                     Button("导入快照…") {model.importSnapshot(source)}
-                    Text(source == .dot ? "仅接收已授权、明确上报的任务状态；不读取 Dot 聊天或云端活动。" : "仅接收已授权本机程序发送的会话元数据，不是 OpenAI 账号连接。")
+                    Text(source == .dot ? "仅接收已授权、明确上报的任务状态；不读取 Dot 聊天或云端活动。" : "只接收有本机权限的 Work 任务主动发出的事件。未启用账号级同步，不读取聊天正文。")
                         .font(.system(size:11)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
             }
@@ -395,7 +446,7 @@ extension ConversationSnapshot {
         case .bridgeWaiting:return "接收端已启动，尚未收到已授权程序推送。没有直接连接 OpenAI 云端。"
         case .bridgeLive:return "来自已配对本机程序的实时推送，不代表 OpenAI 的官方实时连接。"
         case .bridgeDisconnected:return "30 秒未收到有效推送，旧状态已隐藏。有效推送到达后自动恢复。"
-        case .taskJournal:return "仅显示已授权上报的 Dot 任务。活跃状态超过 30 秒未确认会标为待更新，终态保留 72 小时。不需要心跳，不是云端会话订阅。"
+        case .taskJournal:return "仅显示已授权上报的 "+(TaskReportProvider.forSource(source)?.rawValue ?? source.rawValue)+" 任务。活跃状态超过 30 秒未确认会标为待更新，终态保留 72 小时。不需要心跳，不是云端会话订阅。"
         }
     }
 }
@@ -431,7 +482,7 @@ struct MonitoredCard: View {
                 Label(row.explicitTaskReport && phase == .unknown ? "待更新" : phase.title,
                       systemImage:phase.icon).foregroundStyle(phase.tint(scheme)).fixedSize()
                     .help(phase == .unknown ? "没有新的可核实更新，不代表任务已结束。" : phase.meaning)
-                TimelineSourceStamp(label:row.source == .codex ? "Codex · 本机" : row.source.rawValue)
+                TimelineSourceStamp(label:row.platformLabel)
                 if row.phaseIsHistorical {
                     Text("上次记录").foregroundStyle(.secondary).font(.system(size:10))
                         .help(row.phaseDate.map { "记录时间：" + BoardTimestamp.exact($0) } ?? "最近一次有记录的终态")
@@ -450,7 +501,8 @@ struct MonitoredCard: View {
             }
             Spacer(minLength:0)
             HStack {
-                Text(row.explicitTaskReport ? "本机任务上报" :
+                Text(row.pinnedPrivateLink ? "手动链接 · 加入时间" :
+                     row.explicitTaskReport ? "本机任务上报" :
                      row.accountScope != nil ? "本机推送" : row.source.isCloud ? "元数据快照" : "本机索引")
                 Spacer()
                 BoardTimestampText(date:row.updated)

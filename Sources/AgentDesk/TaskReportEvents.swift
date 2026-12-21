@@ -2,12 +2,25 @@ import CoreFoundation
 import Darwin
 import Foundation
 
+enum TaskReportProvider:String, Sendable {
+    case dot="Dot"
+    case work="ChatGPT Work"
+    var source:ConversationSource {self == .dot ? .dot : .chatGPT}
+    var socketStem:String {self == .dot ? "dot" : "chatgpt-work"}
+    var capability:String {self == .dot ? "dot-task-events-v2" : "chatgpt-work-events-v2"}
+    var preferenceStem:String {self == .dot ? "dotTaskReports.v2" : "chatGPTWorkReports.v2"}
+    var fallbackTitle:String {rawValue+" 任务"}
+    static func forSource(_ source:ConversationSource)->Self? {
+        switch source {case .dot:return .dot;case .chatGPT:return .work;default:return nil}
+    }
+}
+
 // An explicit task stage asserted by the paired local producer. These IDs are
 // pseudonymous AgentDesk identifiers, not private Dot chat IDs or task content.
-struct DotTaskEvent: Sendable {
+struct TaskReportEvent: Sendable {
     let id:String, task:String, scope:String, phase:RunPhase, title:String?
+    let provider:TaskReportProvider
     let revision:Int64, occurred:Int64
-    static let label="dot-task-events-v2"
     static let maxEventBytes=2048
     static let silenceSeconds:TimeInterval=30
     static func terminal(_ phase:RunPhase)->Bool { [.completed,.failed,.stopped].contains(phase) }
@@ -17,12 +30,12 @@ struct DotTaskEvent: Sendable {
         guard let x=raw as? NSNumber,CFGetTypeID(x) != CFBooleanGetTypeID() else{return nil}
         return Int64(x.stringValue)
     }
-    static func decode(_ raw:Data, now:Date)->Self? {
+    static func decode(_ raw:Data,provider:TaskReportProvider,now:Date)->Self? {
         let required:Set<String>=["version","source","accountScope","eventId","taskId","revision","state","occurredAtMs","sentAtMs"]
         guard raw.count <= maxEventBytes,
               let value=(try? JSONSerialization.jsonObject(with:raw)) as? [String:Any],
               Set(value.keys)==required || Set(value.keys)==required.union(["title"]),
-              int(value["version"])==2,value["source"] as? String=="Dot",
+              int(value["version"])==2,value["source"] as? String==provider.rawValue,
               let scope=value["accountScope"] as? String,LocalConversationWire.hexTag(scope[...]) != nil,
               let eventID=value["eventId"] as? String,let id=UUID(uuidString:eventID),
               let taskID=value["taskId"] as? String,let task=UUID(uuidString:taskID),
@@ -33,14 +46,14 @@ struct DotTaskEvent: Sendable {
               value["title"] == nil || (value["title"] as? String).map({$0.utf8.count<=256}) == true
         else {return nil}
         return .init(id:id.uuidString.lowercased(),task:task.uuidString.lowercased(),scope:scope,
-                     phase:phase,title:(value["title"] as? String).map{ConversationRow.cleanName($0,source:.dot)},
+                     phase:phase,title:(value["title"] as? String).map{ConversationRow.cleanName($0,source:provider.source)},provider:provider,
                      revision:revision,occurred:observed)
     }
 }
 
 // Owned file, atomically replaced before acknowledging an event. Contains
 // only the opted-in display alias, lifecycle metadata, and bounded audit IDs.
-struct DotTaskJournal {
+struct TaskReportJournal {
     private struct TaskRow: Codable {
         let id:String, phase:String, title:String?
         let revision:Int64, when:Int64
@@ -55,22 +68,26 @@ struct DotTaskJournal {
     }
     enum Invalid:Error {case ledger}
     private let file:URL
+    private let provider:TaskReportProvider
     private var content:Content
     private static let maxFile=2*1024*1024
     private static let maxAudit=4_000
     private static let maxTasks=500
     static let retainedSeconds:TimeInterval=72*3600
-    private static func filePath(_ home:URL)->URL {LocalConversationBridgeConfig.root(home).appendingPathComponent("dot-tasks-v2.ledger.json")}
-    private static func floor(_ now:Date)->Int64 {DotTaskEvent.ms(now.addingTimeInterval(-retainedSeconds))}
+    private static func filePath(_ home:URL,_ provider:TaskReportProvider)->URL {
+        LocalConversationBridgeConfig.root(home).appendingPathComponent(provider.socketStem+"-tasks-v2.ledger.json")
+    }
+    private static func floor(_ now:Date)->Int64 {TaskReportEvent.ms(now.addingTimeInterval(-retainedSeconds))}
     private static func prune(_ state:inout Content, _ now:Date) {
         let last=floor(now)
         state.tasks.removeAll{$0.when<last}
         state.audit.removeAll{$0.seenAt<last}
     }
 
-    init(home:URL, scope:String?, now:Date=Date()) throws {
-        let file=Self.filePath(home)
+    init(home:URL,provider:TaskReportProvider,scope:String?,now:Date=Date()) throws {
+        let file=Self.filePath(home,provider)
         self.file=file
+        self.provider=provider
         if ConversationFiles.stamp(file)==nil {self.content=Content(scope:scope);return}
         let fd=open(file.path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK)
         guard fd>=0 else{throw Invalid.ledger}
@@ -88,8 +105,8 @@ struct DotTaskJournal {
               decoded.tasks.count<=Self.maxTasks,decoded.audit.count<=Self.maxAudit,
               Set(decoded.tasks.map(\.id)).count==decoded.tasks.count,
               Set(decoded.audit.map(\.event)).count==decoded.audit.count,
-              decoded.tasks.allSatisfy({UUID(uuidString:$0.id) != nil && $0.revision>0 && $0.state != nil && $0.state != .unknown && $0.when<=DotTaskEvent.ms(now)+1000 && ($0.title?.utf8.count ?? 0)<=256}),
-              decoded.audit.allSatisfy({UUID(uuidString:$0.event) != nil && UUID(uuidString:$0.task) != nil && RunPhase(rawValue:$0.state) != nil && $0.seenAt<=DotTaskEvent.ms(now)+1000})
+              decoded.tasks.allSatisfy({UUID(uuidString:$0.id) != nil && $0.revision>0 && $0.state != nil && $0.state != .unknown && $0.when<=TaskReportEvent.ms(now)+1000 && ($0.title?.utf8.count ?? 0)<=256}),
+              decoded.audit.allSatisfy({UUID(uuidString:$0.event) != nil && UUID(uuidString:$0.task) != nil && RunPhase(rawValue:$0.state) != nil && $0.seenAt<=TaskReportEvent.ms(now)+1000})
         else {throw Invalid.ledger}
         let sizes=(decoded.tasks.count,decoded.audit.count)
         Self.prune(&decoded,now)
@@ -104,7 +121,7 @@ struct DotTaskJournal {
         else{throw Invalid.ledger}
         let bytes=try JSONEncoder().encode(content)
         guard bytes.count<=maxFile else{throw Invalid.ledger}
-        let temporary=folder.appendingPathComponent(".dot-event-"+UUID().uuidString)
+        let temporary=folder.appendingPathComponent(".task-event-"+UUID().uuidString)
         let fd=open(temporary.path,O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW|O_CLOEXEC,mode_t(0o600))
         guard fd>=0 else{throw Invalid.ledger}
         let handle=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
@@ -116,24 +133,24 @@ struct DotTaskJournal {
     }
 
     @discardableResult
-    static func remove(in home:URL) -> Bool {
-        let file=filePath(home)
+    static func remove(in home:URL,provider:TaskReportProvider) -> Bool {
+        let file=filePath(home,provider)
         guard ConversationFiles.stamp(file) != nil else {return true}
         guard ConversationFiles.isOwned(file.deletingLastPathComponent(),directory:true,privateOnly:true),
               ConversationFiles.isOwned(file,privateOnly:true) else{return false}
         return unlink(file.path)==0
     }
 
-    mutating func accept(_ event:DotTaskEvent,now:Date=Date())->Bool {
+    mutating func accept(_ event:TaskReportEvent,now:Date=Date())->Bool {
         var next=content
         Self.prune(&next,now)
-        guard next.scope == nil || next.scope == event.scope,
+        guard event.provider==provider,next.scope == nil || next.scope == event.scope,
               !next.audit.contains(where:{$0.event==event.id}),next.audit.count<Self.maxAudit
         else{return false}
         let existing=next.tasks.firstIndex(where:{$0.id==event.task})
         if let existing {
             let prior=next.tasks[existing]
-            guard let status=prior.state,!DotTaskEvent.terminal(status),
+            guard let status=prior.state,!TaskReportEvent.terminal(status),
                   event.revision>prior.revision,event.occurred>=prior.when else{return false}
         } else if next.tasks.count>=Self.maxTasks {return false}
         let priorAlias=existing.map{next.tasks[$0].title} ?? nil
@@ -141,7 +158,7 @@ struct DotTaskJournal {
                             revision:event.revision,when:event.occurred)
         if let existing {next.tasks[existing]=current} else{next.tasks.append(current)}
         next.scope=event.scope
-        next.audit.append(Audit(event:event.id,task:event.task,state:event.phase.rawValue,seenAt:DotTaskEvent.ms(now)))
+        next.audit.append(Audit(event:event.id,task:event.task,state:event.phase.rawValue,seenAt:TaskReportEvent.ms(now)))
         do {try Self.save(next,to:file);content=next;return true}
         catch{return false}
     }
@@ -149,12 +166,12 @@ struct DotTaskJournal {
     func snapshot(now:Date=Date())->ConversationSnapshot {
         let rows=content.tasks.compactMap { row -> ConversationRow? in
             guard row.when>=Self.floor(now),let phase=row.state else{return nil}
-            let date=DotTaskEvent.date(row.when)
-            return ConversationRow(id:row.id,title:row.title.map{ConversationRow.cleanName($0,source:.dot)} ?? "Dot 任务",updated:date,
-                                   source:.dot,recordedPhase:phase,phaseDate:date,phaseIsHistorical:DotTaskEvent.terminal(phase),
+            let date=TaskReportEvent.date(row.when)
+            return ConversationRow(id:row.id,title:row.title.map{ConversationRow.cleanName($0,source:provider.source)} ?? provider.fallbackTitle,updated:date,
+                                   source:provider.source,recordedPhase:phase,phaseDate:date,phaseIsHistorical:TaskReportEvent.terminal(phase),
                                    accountScope:content.scope,explicitTaskReport:true)
         }.sorted(by:ConversationFiles.newest)
-        let recent=content.audit.last.map{DotTaskEvent.date($0.seenAt)}
+        let recent=content.audit.last.map{TaskReportEvent.date($0.seenAt)}
         return .init(mode:.taskJournal,rows:rows,syncDate:recent)
     }
 }

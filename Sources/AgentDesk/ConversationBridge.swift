@@ -178,23 +178,23 @@ final class LocalConversationBridge: @unchecked Sendable {
     private var listeningFD:Int32 = -1
     private var leaseFD:Int32 = -1
     private var account=LocalConversationWire.Epoch()
-    private var dotJournal:DotTaskJournal?
-    private let dotTaskMode:Bool
+    private var taskJournal:TaskReportJournal?
+    private let taskProvider:TaskReportProvider?
     private(set) var initialTaskSnapshot:ConversationSnapshot?
     private var activeClients=0
 
-    init(home:URL,source:ConversationSource,expectedAccount:String?=nil,dotTasks:Bool=false,
+    init(home:URL,source:ConversationSource,expectedAccount:String?=nil,taskProvider:TaskReportProvider?=nil,
          onEvent:@escaping Handler) throws {
-        guard source.isCloud else{throw Setup.socket}
+        guard source.isCloud,taskProvider == nil || taskProvider?.source==source else{throw Setup.socket}
         self.source=source
-        self.dotTaskMode=source == .dot && dotTasks
+        self.taskProvider=taskProvider
         self.onEvent=onEvent
         account=LocalConversationWire.Epoch(expected:expectedAccount)
         let folder=LocalConversationBridgeConfig.root(home)
         let parent=folder.deletingLastPathComponent()
-        let name=source.rawValue.lowercased()
+        let name=taskProvider?.socketStem ?? source.rawValue.lowercased()
         endpoint=folder.appendingPathComponent(name+".sock")
-        descriptor=LocalConversationBridgeConfig.file(source,home)
+        descriptor=folder.appendingPathComponent(name+".json")
         guard var addr=BridgeFD.address(endpoint.path) else{throw Setup.socketPath}
         let fm=FileManager.default
         for dir in [parent,folder] {
@@ -218,9 +218,9 @@ final class LocalConversationBridge: @unchecked Sendable {
             Darwin.close(lockFD);throw Setup.alreadyRunning
         }
         defer { if leaseFD<0 {Darwin.close(lockFD)} }
-        if dotTaskMode {
-            guard let journal=try? DotTaskJournal(home:home,scope:expectedAccount) else{throw Setup.credential}
-            dotJournal=journal
+        if let taskProvider {
+            guard let journal=try? TaskReportJournal(home:home,provider:taskProvider,scope:expectedAccount) else{throw Setup.credential}
+            taskJournal=journal
             initialTaskSnapshot=journal.snapshot()
         }
         // A prior crash may leave our own socket. Never remove another file type.
@@ -245,9 +245,9 @@ final class LocalConversationBridge: @unchecked Sendable {
         madeSocket=true
         guard chmod(endpoint.path,mode_t(0o600))==0,listen(server,8)==0 else{throw Setup.socket}
 
-        let pairing=LocalConversationBridgeConfig(version:1,source:source.rawValue,endpoint:endpoint.path,
+        let pairing=LocalConversationBridgeConfig(version:1,source:taskProvider?.rawValue ?? source.rawValue,endpoint:endpoint.path,
                                                    keyBase64:Data(random).base64EncodedString(),
-                                                   capability:dotTaskMode ? DotTaskEvent.label : nil)
+                                                   capability:taskProvider?.capability)
         let configData=try JSONEncoder().encode(pairing)
         let temp=folder.appendingPathComponent(".config-"+UUID().uuidString)
         guard fm.createFile(atPath:temp.path,contents:configData,attributes:[.posixPermissions:0o600])
@@ -276,9 +276,11 @@ final class LocalConversationBridge: @unchecked Sendable {
             workers.async { [weak self] in
                 guard let self else{Darwin.close(fd);return}
                 let frame=BridgeFD.read(fd)
-                let task=self.dotTaskMode ? frame.flatMap{LocalConversationWire.authenticatedPayload($0,key:self.key)}
-                    .flatMap{DotTaskEvent.decode($0,now:Date())} : nil
-                let snapshot = self.dotTaskMode ? nil : frame.flatMap {
+                let task=self.taskProvider.flatMap{provider in
+                    frame.flatMap{LocalConversationWire.authenticatedPayload($0,key:self.key)}
+                        .flatMap{TaskReportEvent.decode($0,provider:provider,now:Date())}
+                }
+                let snapshot = self.taskProvider != nil ? nil : frame.flatMap {
                     LocalConversationWire.decode($0,source:self.source,key:self.key,now:Date())
                 }
                 self.queue.async {
@@ -286,7 +288,7 @@ final class LocalConversationBridge: @unchecked Sendable {
                     // The descriptor and all credentials were revoked if the
                     // user disabled the source during this request.
                     guard self.listeningFD>=0 else{BridgeFD.write(fd,"rejected\n");return}
-                    if let task, self.dotJournal?.accept(task)==true,let journal=self.dotJournal {
+                    if let task, self.taskJournal?.accept(task)==true,let journal=self.taskJournal {
                         self.onEvent(journal.snapshot(),task.scope);BridgeFD.write(fd,"ok\n")
                     } else if let snapshot,self.account.accept(snapshot) {
                         self.onEvent(snapshot.payload,snapshot.accountScope);BridgeFD.write(fd,"ok\n")

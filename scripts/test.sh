@@ -14,3 +14,6 @@ APP="$ROOT/dist/AgentDesk.app/Contents/MacOS/AgentDesk"
 "$APP" --bridge-test --bridge-real-expiry
 "$APP" --dot-events-test --dot-real-expiry
 /usr/bin/python3 "$ROOT/tests/test_dot_publisher.py"
+"$APP" --chatgpt-links-test
+"$APP" --chatgpt-work-test
+/usr/bin/python3 "$ROOT/tests/test_dot_publisher.py" 'ChatGPT Work'
