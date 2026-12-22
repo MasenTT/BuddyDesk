@@ -37,3 +37,7 @@
 ```
 
 本机日志最多 500 个任务、4,000 个独立事件审计项；据时间裁剪。审计只保存事件/任务 UUID、阶段和接收时间，不保存正文或鉴权信息。「上次上报」可检查实际的最近事件时间。配对密钥位于应用的用户私有目录，仅供同一登录用户的明确授权发布端读取，不上传、不放版本库。
+
+### 明确上报单个任务
+
+配对后，可让已授权的本机 Dot 工作流程调用 `python3 scripts/report-one-dot-task.py --task-id UUID --scope HEX --revision 1 --state running`。UUID 必须是仅为本任务生成的随机本地别名；HEX 是同一配对稳定的随机 64 位十六进制字符串，不是账号或密钥。下一次状态变化对同一 UUID 增加 revision，结束时传 `--state completed`。安装包内同样提供 Contents/Resources/report-one-dot-task.py。该脚本不接收会话标题或正文，不自动发现任务；失败后不重试，成功以本机回执为准。

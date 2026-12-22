@@ -6,7 +6,7 @@
 
 AgentDesk 把 WorkBuddy 多实例、本机 Codex 和已获授权的 Dot 任务放在同一张时间看板。**Dot 默认未配对**，只接受本机程序主动送来的状态变化，不读取聊天正文、不轮询、不发心跳。ChatGPT 可手动添加会话链接或导入授权的元数据快照；**ChatGPT Work 仅有本机接收端，未接入账号**。未连接 OpenAI 私有会话或云端实时服务；安装 ChatGPT 客户端不会授予会话读取权限。
 
-**0.7.5 macOS 预发布：**支持[手动添加 ChatGPT 会话链接及配置 Work 本机主动上报](docs/ChatGPTOptIn.md)。未接通真实 Work 账号，也不会自动同步 ChatGPT 或 Dot 云端会话。仅更新 Apple 芯片 Mac，Windows 下载仍沿用 0.6.25。
+**0.7.6 macOS 预发布：**新增显式单任务 Dot 上报入口，修复终态卡片 72 小时到期后残留。支持[手动添加 ChatGPT 会话链接及配置 Work 本机主动上报](docs/ChatGPTOptIn.md)。未接通真实 Work 账号，也不会自动同步 ChatGPT 或 Dot 云端会话。仅更新 Apple 芯片 Mac，Windows 下载仍沿用 0.6.25。
 
 ## 和原生 WorkBuddy 有什么区别？
 
@@ -25,7 +25,7 @@ AgentDesk 把 WorkBuddy 多实例、本机 Codex 和已获授权的 Dot 任务�
 
 | 平台 | 已发布版本 | 下载 |
 | --- | --- | --- |
-| macOS（Apple 芯片，macOS 13+） | **AgentDesk 0.7.5 预发布** | [GitHub Release：App ZIP、SHA-256](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.7.5) |
+| macOS（Apple 芯片，macOS 13+） | **AgentDesk 0.7.6 预发布** | [GitHub Release：App ZIP、SHA-256](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.7.6) |
 | Windows x64 | BuddyDesk 0.6.25，未变更 | [历史统一发布：EXE 安装包、便携 ZIP](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.6.25) |
 
 macOS ZIP 内含采用 ad-hoc 临时签名的应用，未做 Apple 公证；Windows 包维持旧版签名与验收口径。请先核对该版本随包发布的 SHA-256。旧版 macOS DMG 仍在 [0.6.25 统一发布](https://github.com/MasenTT/BuddyDesk/releases/tag/v0.6.25)。

@@ -11,7 +11,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 cp "$ROOT/Resources/AgentDesk.icns" "$APP/Contents/Resources/AgentDesk.icns"
 cp "$ROOT/scripts/report-dot-task.py" "$ROOT/scripts/report-chatgpt-work-task.py" \
-   "$ROOT/scripts/task_event_publisher.py" "$APP/Contents/Resources/"
+   "$ROOT/scripts/report-one-dot-task.py" "$ROOT/scripts/task_event_publisher.py" "$APP/Contents/Resources/"
 cp -R "$ROOT/Resources/PixelTrial" "$APP/Contents/Resources/PixelTrial"
 mkdir -p "$APP/Contents/Resources/PixelCharacters"
 cp "$ROOT/Resources/PixelCharacters/catalog.json" "$APP/Contents/Resources/PixelCharacters/catalog.json"

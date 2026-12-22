@@ -136,6 +136,14 @@ struct ConversationScan: Sendable {
 
     func expireLiveSources(at uptime:TimeInterval=ProcessInfo.processInfo.systemUptime,now:Date=Date()) {
         for (source,slot) in bridges {
+            if let snapshot=bridgeSnapshots[source],snapshot.mode == .taskJournal {
+                let cutoff=now.addingTimeInterval(-TaskReportJournal.retainedSeconds)
+                let rows=snapshot.rows.filter{$0.updated>=cutoff}
+                if rows.count != snapshot.rows.count {
+                    bridgeSnapshots[source] = .init(mode:.taskJournal,rows:rows,syncDate:snapshot.syncDate)
+                }
+                continue
+            }
             guard let arrived=slot.lastReceivedUptime,let wall=slot.lastReceived,
                   bridgeSnapshots[source]?.mode == .bridgeLive else {continue}
             let maxWait=LocalConversationWire.silenceTimeout

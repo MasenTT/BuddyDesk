@@ -72,6 +72,14 @@ import Foundation
         let next=cfg()
         check(next.keyBase64 != first.keyBase64,"Restart rotates the event credentials")
         check(row(restarted,task)?.recordedPhase == .completed,"Completed task remains after opening a new local monitor")
+        if let completed=row(restarted,task) {
+            let cutoff=completed.updated.addingTimeInterval(TaskReportJournal.retainedSeconds)
+            restarted.expireLiveSources(now:cutoff.addingTimeInterval(-0.001))
+            check(row(restarted,task) != nil,"Dot terminal remains immediately before its retention cutoff")
+            restarted.expireLiveSources(now:cutoff.addingTimeInterval(0.001))
+            check(row(restarted,task) == nil && !restarted.unifiedRows.contains{$0.id==task.lowercased()},
+                  "Idle refresh expires Dot terminal from both views without network or restart")
+        } else {check(false,"Dot retention fixture has a completed row")}
         check(send(event(eid:activeEvent,4,"completed"),next)=="rejected\n","Replay protection persists across app restarts")
         check(send(event(taskID:active,4,"completed",scope:other),next)=="rejected\n","Scope persists across app restarts")
         restarted.stopBridge(slot)
